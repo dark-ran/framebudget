@@ -1,0 +1,717 @@
+From 48f24cd5abb02d6b962ad0a73ae32d3c2b8304c9 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:21:10 +0900
+Subject: [PATCH 3/3] =?UTF-8?q?fix:=20=EC=84=A4=EC=A0=95=20=ED=99=94?=
+ =?UTF-8?q?=EB=A9=B4=20=EC=A0=84=EC=B2=B4=20=EA=B2=80=ED=86=A0=EB=A1=9C=20?=
+ =?UTF-8?q?=EC=B0=BE=EC=9D=80=20=EA=B2=B0=ED=95=A8=20=EC=88=98=EC=A0=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 매초 모든 컨트롤을 다시 만들어 클릭이 씹히고, 포커스·열린 목록·스크롤이
+  흔들렸다. 자주 바뀌는 값(탭별 stats: 프레임 수, 측정 시각, 제목, 입력 해제)을
+  뺀 상태가 바뀔 때만 컨트롤을 다시 만들고, 숫자는 제자리에서 갱신한다.
+- 사이트 행의 입력 해제·저해상도 표시가 상위 도메인과 실행 옵션의 실제 적용을
+  반영하지 않았다. 실제 적용을 보여 주고, 상속이면 바꿀 수 없게 한다. 목록에만
+  있는 사이트도 행으로 보여 지울 수 있게 한다.
+- 실행 옵션으로 정한 비활성 창·배터리·입력 없음·영상 값이 화면에 안 보였다.
+- 가져오기가 형식이 틀린 값뿐인 섹션으로 기존 규칙을 지웠고, 새 버전 파일과
+  건너뛴 값을 알리지 않았다. 숫자는 정수·범위를 확인한다.
+- 주소를 알아볼 수 없으면 안내하고, 추가 폼의 입력칸은 그 요청의 결과일 때만
+  비운다(요청 번호). 옛 형식으로 저장된 키는 그대로 고친다.
+- 매초 숨은 탭까지 통계를 조회하던 것을 없애고, 설정 탭이 숨으면 갱신을 멈춘다.
+- 추천: 측정 시각 기준으로 속도를 계산해 부풀림(60Hz에서 90)을 없애고, 웹
+  페이지만, 같은 사이트는 한 번만, 닫힌 탭 이력은 지운다.
+---
+ .../browser/ui/framebudget/framebudget_ui.cc  | 441 ++++++++++++++----
+ 1 file changed, 342 insertions(+), 99 deletions(-)
+
+diff --git a/chrome/browser/ui/framebudget/framebudget_ui.cc b/chrome/browser/ui/framebudget/framebudget_ui.cc
+index 1e28edbe9d..418efc03f3 100644
+--- a/chrome/browser/ui/framebudget/framebudget_ui.cc
++++ b/chrome/browser/ui/framebudget/framebudget_ui.cc
+@@ -6,6 +6,10 @@
+ 
+ #include <algorithm>
+ #include <functional>
++#include <cmath>
++#include <limits>
++#include <set>
++#include <tuple>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -56,8 +60,9 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
+   <p class="note" id="default-note"></p>
+   <label>포커스 없는 창 <span id="inactive"></span></label>
+   <label>배터리 사용 중 규칙이 없는 사이트 <span id="battery"></span></label>
+-  <label>30초 동안 입력이 없는 탭 <span id="idle"></span></label>
++  <label><span id="idle-label">30초 동안 입력이 없는 탭</span> <span id="idle"></span></label>
+   <p class="note" id="power-note"></p>
++  <div id="option-notes"></div>
+   <label><input type="checkbox" id="boost"> 스크롤·입력 중에는 잠깐 제한 풀기</label>
+   <label><input type="checkbox" id="video"> 영상이 재생되는 탭은 제한 풀기</label>
+ </section>
+@@ -74,6 +79,7 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
+     <span id="new-fps"></span>
+     <button type="submit">추가</button>
+   </form>
++  <p class="note" id="site-rule-result"></p>
+   <div id="cmdline-sites"></div>
+   <p class="note">게임처럼 계속 입력하는 사이트는 "입력 시 해제"를 끄면 입력 중에도 제한이 유지됩니다.
+   "저해상도"를 켜면 그 사이트를 절반 해상도로 그린 뒤 늘려 보여 줍니다. 화면은 흐려지지만 그리는 픽셀이 1/4로 줄어듭니다.</p>
+@@ -93,7 +99,7 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
+ 
+ <section>
+   <h2>사이트별 누적 (이번 실행)</h2>
+-  <p class="note">브라우저를 켠 뒤 화면에 보이던 탭에서 센 값입니다. 2초마다 모읍니다.</p>
++  <p class="note">브라우저를 켠 뒤 화면에 보이던 탭에서 2초마다 모은 값입니다. 많이 건너뛴 사이트부터 50개까지 보여 줍니다.</p>
+   <table>
+     <thead><tr><th>사이트</th><th>그린 프레임</th><th>제한으로 건너뛴 프레임</th><th>줄인 비율</th></tr></thead>
+     <tbody id="site-totals"></tbody>
+@@ -102,7 +108,7 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
+ 
+ <section>
+   <h2>설정 파일</h2>
+-  <p class="note">사이트 규칙과 모든 설정을 JSON 파일로 저장하거나 불러옵니다.</p>
++  <p class="note">사이트 규칙과 모든 설정을 JSON 파일로 저장하거나 불러옵니다. 불러오면 사이트 규칙과 사이트 목록은 파일의 내용으로 바뀝니다.</p>
+   <button type="button" id="export">내보내기</button>
+   <label>가져오기 <input type="file" id="import" accept=".json,application/json"></label>
+   <p class="note" id="import-result"></p>
+@@ -153,8 +159,9 @@ function el(tag, text) {
+   return node;
+ }
+ 
+-function fpsSelect(value, onChange, extra) {
++function fpsSelect(value, onChange, extra, key) {
+   const select = el('select');
++  if (key) select.dataset.key = key;
+   for (const [optionValue, text] of extra || []) {
+     select.add(new Option(text, String(optionValue)));
+   }
+@@ -165,8 +172,9 @@ function fpsSelect(value, onChange, extra) {
+   return select;
+ }
+ 
+-function button(text, onClick) {
++function button(text, onClick, key) {
+   const node = el('button', text);
++  if (key) node.dataset.key = key;
+   node.type = 'button';
+   node.onclick = onClick;
+   return node;
+@@ -183,46 +191,87 @@ function row(...cells) {
+ }
+ 
+ let newFps = 15;
+-let latest = null;
+ 
++// The page refreshes every second, but only the frame counts change that
++// often. Controls are rebuilt only when something else changed, so focus,
++// clicks, open lists and the scroll position are left alone; the counts are
++// updated in place.
++let lastControls = '';
+ function render(state) {
++  const controls = JSON.stringify({
++    ...state,
++    siteTotals: undefined,
++    // Everything a tab reports that changes often is under "stats".
++    tabs: state.tabs.map(({stats, ...rest}) => rest),
++  });
++  if (controls !== lastControls) {
++    lastControls = controls;
++    const focusKey = document.activeElement?.dataset?.key;
++    renderControls(state);
++    if (focusKey) {
++      [...document.querySelectorAll('[data-key]')]
++          .find((node) => node.dataset.key === focusKey)?.focus({preventScroll: true});
++    }
++  }
++  renderCounts(state);
++}
++
++function renderControls(state) {
+   $('default').replaceChildren(
+-      fpsSelect(state.defaultFps, (fps) => chrome.send('setDefaultFps', [fps])));
++      fpsSelect(state.defaultFps, (fps) => chrome.send('setDefaultFps', [fps]), [], 'default'));
+   $('default-note').textContent = state.commandLineDefaultFps === undefined ?
+       '' :
+       `실행 옵션 --framebudget-default-fps=${state.commandLineDefaultFps} 이 우선 적용되고 있습니다.`;
+   $('boost').checked = state.inputBoost;
+-  $('video').checked = state.liftDuringVideo;
++  const cl = state.commandLineOverrides;
++  $('video').checked = state.liftDuringVideo || !!cl.liftDuringVideo;
++  $('video').disabled = !!cl.liftDuringVideo;
+   // 0은 '쓰지 않음'이라 기본 선택지의 '제한 없음' 대신 이름을 바꿔 보여 줍니다.
+-  const offSelect = (value, msg) => {
+-    const select = fpsSelect(value, (fps) => chrome.send(msg, [fps]));
++  // 실행 옵션이 우선하면 그 값을 보여 주고 바꿀 수 없게 합니다.
++  const offSelect = (key, msg) => {
++    const select = fpsSelect(cl[key] ?? state[key], (fps) => chrome.send(msg, [fps]), [], key);
+     select.options[0].text = '쓰지 않음';
++    select.disabled = cl[key] !== undefined;
+     return select;
+   };
+-  $('inactive').replaceChildren(offSelect(state.inactiveWindowFps, 'setInactiveWindowFps'));
+-  $('battery').replaceChildren(offSelect(state.batteryDefaultFps, 'setBatteryDefaultFps'));
+-  $('idle').replaceChildren(offSelect(state.idleFps, 'setIdleFps'));
++  $('inactive').replaceChildren(offSelect('inactiveWindowFps', 'setInactiveWindowFps'));
++  $('battery').replaceChildren(offSelect('batteryDefaultFps', 'setBatteryDefaultFps'));
++  $('idle').replaceChildren(offSelect('idleFps', 'setIdleFps'));
++  $('idle-label').textContent = `${state.idleSeconds}초 동안 입력이 없는 탭`;
+   $('power-note').textContent = state.onBattery ? '지금 배터리로 동작 중입니다.' : '';
+-
++  const names = {inactiveWindowFps: '포커스 없는 창', batteryDefaultFps: '배터리 사용 중',
++                 idleFps: '입력 없는 탭', liftDuringVideo: '영상 재생 중 해제'};
++  const fixed = Object.keys(cl).map((key) => names[key]);
++  $('option-notes').replaceChildren(...(fixed.length ?
++      [el('p', `실행 옵션이 우선 적용되어 여기서 바꿀 수 없는 항목: ${fixed.join(', ')}`)] : []));
++  for (const note of $('option-notes').children) note.className = 'note';
++
++  const INHERITED = '상위 도메인이나 실행 옵션의 설정이 적용되고 있어 여기서 바꿀 수 없습니다.';
+   $('sites').replaceChildren(...state.sites.map((site) => {
+     const boost = el('input');
+     boost.type = 'checkbox';
++    boost.dataset.key = `boost:${site.host}`;
+     boost.checked = site.inputBoost;
+-    boost.disabled = !state.inputBoost;
+-    boost.title = state.inputBoost ? '' : '기본값에서 입력 시 해제가 꺼져 있습니다.';
++    boost.disabled = !state.inputBoost || site.inputBoostInherited;
++    boost.title = !state.inputBoost ? '기본값에서 입력 시 해제가 꺼져 있습니다.' :
++        site.inputBoostInherited ? INHERITED : '';
+     boost.onchange = () => chrome.send('setSiteInputBoost', [site.host, boost.checked]);
+     const lowRes = el('input');
+     lowRes.type = 'checkbox';
++    lowRes.dataset.key = `lowres:${site.host}`;
+     lowRes.checked = site.lowRes;
++    lowRes.disabled = site.lowResInherited;
++    lowRes.title = site.lowResInherited ? INHERITED : '';
+     lowRes.onchange = () => chrome.send('setSiteLowRes', [site.host, lowRes.checked]);
+     return row(
+         site.host,
+-        fpsSelect(site.fps, (fps) => chrome.send('setSiteRule', [site.host, fps])),
++        fpsSelect(site.fps ?? -1, (fps) => chrome.send('setSiteRule', [site.host, fps]),
++                  [[-1, '규칙 없음']], `fps:${site.host}`),
+         boost,
+         lowRes,
+-        button('삭제', () => chrome.send('removeSiteRule', [site.host])));
++        button('삭제', () => chrome.send('removeSiteRule', [site.host]), `remove:${site.host}`));
+   }));
+-  $('new-fps').replaceChildren(fpsSelect(newFps, (fps) => { newFps = fps; }));
++  $('new-fps').replaceChildren(fpsSelect(newFps, (fps) => { newFps = fps; }, [], 'new-fps'));
+ 
+   const cmdline = $('cmdline-sites');
+   cmdline.replaceChildren();
+@@ -240,35 +289,50 @@ function render(state) {
+   for (const note of cmdline.children) note.className = 'note';
+ 
+   $('tabs').replaceChildren(...state.tabs.map((tab) => {
+-    const title = el('div', tab.title || '(제목 없음)');
++    const title = el('div');
++    title.dataset.title = tab.id;
+     const host = el('div', tab.host);
+     host.className = 'host';
+     const titleCell = el('div');
+     titleCell.append(title, host);
+     const now = el('span', fpsLabel(tab.fps));
+-    if (tab.boosted) {
+-      const boost = el('span', '입력 중이라 잠시 해제');
+-      boost.className = 'boost';
+-      now.append(boost);
+-    }
++    const boost = el('span', '입력 중이라 잠시 해제');
++    boost.className = 'boost';
++    boost.dataset.boost = tab.id;
++    now.append(boost);
+     const reason = SOURCE[tab.source] + (tab.rule ? ` (${tab.rule})` : '');
+     const override = fpsSelect(
+         tab.hasOverride ? tab.fps : -1,
+         (fps) => chrome.send('setTabOverride', [tab.id, fps]),
+-        [[-1, '규칙 따름']]);
+-    const saved = el('span', `${tab.drawnFrames.toLocaleString()} / ${tab.skippedFrames.toLocaleString()}`);
++        [[-1, '규칙 따름']], `override:${tab.id}`);
++    const saved = el('span');
++    saved.dataset.frames = tab.id;
+     const save = button('이 사이트 규칙으로 저장',
+-        () => chrome.send('saveTabAsSiteRule', [tab.id]));
++        () => chrome.send('saveTabAsSiteRule', [tab.id]), `save:${tab.id}`);
+     save.disabled = !tab.host;
+     const tr = row(titleCell, now, reason, saved, override, save);
+     tr.firstChild.className = 'title';
+     return tr;
+   }));
+-  const skipped = state.tabs.reduce((sum, tab) => sum + tab.skippedFrames, 0);
+-  const drawn = state.tabs.reduce((sum, tab) => sum + tab.drawnFrames, 0);
++}
++
++function renderCounts(state) {
++  for (const tab of state.tabs) {
++    const set = (attr, apply) => {
++      const node = document.querySelector(`[data-${attr}="${tab.id}"]`);
++      if (node) apply(node);
++    };
++    set('frames', (node) => { node.textContent =
++        `${tab.stats.drawn.toLocaleString()} / ${tab.stats.skipped.toLocaleString()}`; });
++    set('title', (node) => { node.textContent = tab.stats.title || '(제목 없음)'; });
++    set('boost', (node) => { node.hidden = !tab.stats.boosted; });
++  }
++  const skipped = state.tabs.reduce((sum, tab) => sum + tab.stats.skipped, 0);
++  const drawn = state.tabs.reduce((sum, tab) => sum + tab.stats.drawn, 0);
+   $('savings').textContent = `열린 탭에서 ${drawn.toLocaleString()}프레임을 그렸고, ` +
+-      `페이지가 원했지만 제한 때문에 그리지 않은 프레임이 ${skipped.toLocaleString()}개입니다. ` +
+-      '화면 합성(viz)에서 센 값이며, 페이지를 새로 열면 0부터 다시 셉니다.';
++      `페이지가 원했지만 제한 때문에 받지 못한 프레임 기회가 ${skipped.toLocaleString()}번입니다. ` +
++      '화면 합성(viz)에서 화면에 보이는 탭을 2초마다 센 값이며, 다른 제한(에너지 세이버 등)으로 ' +
++      '건너뛴 것도 포함합니다. 탭의 숫자는 그 탭의 화면(프레임 싱크)이 바뀌면 0부터 다시 셉니다.';
+   renderRecommendations(state);
+   $('site-totals').replaceChildren(...state.siteTotals.map((site) => row(
+       site.host, site.drawn.toLocaleString(), site.skipped.toLocaleString(),
+@@ -281,29 +345,75 @@ function render(state) {
+ const RECOMMEND_FPS = 30;
+ const RECOMMEND_SECONDS = 3;
+ const history = new Map();
++let lastRecommend = '';
+ function renderRecommendations(state) {
+-  const now = performance.now();
+   const box = $('recommend');
+-  box.replaceChildren();
++  const items = [];
++  const shown = new Set();
++  // Forget closed tabs.
++  for (const id of history.keys()) {
++    if (!state.tabs.some((tab) => tab.id === id)) history.delete(id);
++  }
+   for (const tab of state.tabs) {
+-    // Only tabs that run unlimited because no rule covers them: not a site
+-    // set to "no limit" on purpose, and not a tab lifted for video.
+-    const eligible = tab.fps === 0 && !tab.boosted && tab.host &&
++    // Only web pages that run unlimited because no rule covers them: not a
++    // site set to "no limit" on purpose, and not a tab lifted for video.
++    const eligible = tab.fps === 0 && !tab.stats.boosted && tab.web && tab.host &&
+         ['default', 'cmdline-default', 'battery-default'].includes(tab.source);
+-    const samples = eligible ? (history.get(tab.id) || []) : [];
+-    if (eligible) samples.push({drawn: tab.drawnFrames, time: now});
+-    // Keep a little more than the window; a new page restarts the counts.
+-    while (samples.length > 1 && (now - samples[1].time) / 1000 >= RECOMMEND_SECONDS) samples.shift();
+-    if (samples.length > 1 && tab.drawnFrames < samples[0].drawn) samples.splice(0, samples.length - 1);
++    let samples = eligible ? (history.get(tab.id) || []) : [];
++    // A tab that moved to another site starts over.
++    if (samples.length && samples[0].host !== tab.host) samples = [];
++    // Counts come from viz every 2 seconds with the time they were taken; use
++    // that time, and each report once, so the rate is not inflated by when
++    // this page polled.
++    const time = tab.stats.time;
++    if (eligible && time && (!samples.length || samples.at(-1).time !== time)) {
++      samples.push({drawn: tab.stats.drawn, time, host: tab.host});
++    }
++    // A new page restarts the counts.
++    if (samples.length > 1 && samples.at(-1).drawn < samples.at(-2).drawn) {
++      samples.splice(0, samples.length - 1);
++    }
++    // Keep a little more than the window.
++    while (samples.length > 1 &&
++           (samples.at(-1).time - samples[1].time) / 1000 >= RECOMMEND_SECONDS) {
++      samples.shift();
++    }
+     history.set(tab.id, samples);
+-    const span = samples.length > 1 ? (now - samples[0].time) / 1000 : 0;
+-    const rate = span ? (tab.drawnFrames - samples[0].drawn) / span : 0;
+-    if (span < RECOMMEND_SECONDS || rate < RECOMMEND_FPS) continue;
+-    const p = el('p', `추천: ${tab.host}이(가) 제한 없이 초당 약 ${Math.round(rate)}프레임을 계속 그리고 있습니다. `);
++    const first = samples[0], last = samples.at(-1);
++    const span = samples.length > 1 ? (last.time - first.time) / 1000 : 0;
++    const rate = span ? (last.drawn - first.drawn) / span : 0;
++    if (span < RECOMMEND_SECONDS || rate < RECOMMEND_FPS || shown.has(tab.host)) continue;
++    shown.add(tab.host);
++    items.push({host: tab.host, rate: Math.round(rate)});
++  }
++  // Rebuild only when the suggested sites change, for the same reason as
++  // render(); the rates are updated in place.
++  const key = JSON.stringify(items.map((item) => item.host));
++  if (key !== lastRecommend) {
++    lastRecommend = key;
++    rebuildRecommendations(box, items);
++  }
++  for (const {host, rate} of items) {
++    const node = [...box.querySelectorAll('[data-rate]')].find((n) => n.dataset.rate === host);
++    if (node) node.textContent = rate;
++  }
++}
++
++function rebuildRecommendations(box, items) {
++  const focusKey = document.activeElement?.dataset?.key;
++  box.replaceChildren(...items.map(({host}) => {
++    const p = el('p', `추천: ${host}이(가) 제한 없이 초당 약 `);
++    const rate = el('span');
++    rate.dataset.rate = host;
++    p.append(rate, '프레임을 계속 그리고 있습니다. ');
+     p.className = 'recommend';
+-    p.append(button('30FPS로 제한', () => chrome.send('setSiteRule', [tab.host, 30])),
+-             ' ', button('15FPS로 제한', () => chrome.send('setSiteRule', [tab.host, 15])));
+-    box.append(p);
++    p.append(button('30FPS로 제한', () => chrome.send('setSiteRule', [host, 30]), `recommend30:${host}`),
++             ' ', button('15FPS로 제한', () => chrome.send('setSiteRule', [host, 15]), `recommend15:${host}`));
++    return p;
++  }));
++  if (focusKey) {
++    [...box.querySelectorAll('[data-key]')]
++        .find((node) => node.dataset.key === focusKey)?.focus({preventScroll: true});
+   }
+ }
+ 
+@@ -313,23 +423,27 @@ window.framebudget = {
+     link.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
+     link.download = 'framebudget-settings.json';
+     link.click();
+-    URL.revokeObjectURL(link.href);
++    // Give the download time to read the blob before freeing it.
++    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
++  },
++  onSiteRuleResult(message, request) {
++    // Only the reply to the add form's own request; row edits and suggestions
++    // send the same message without one.
++    if (request === null || request !== addRequest) return;
++    addRequest = 0;
++    $('site-rule-result').textContent = message;
++    if (!message) $('new-host').value = '';
+   },
+   onImportResult(message) {
+     $('import-result').textContent = message;
+   },
+   onState(state) {
+-    latest = state;
+-    // Re-rendering replaces the controls, so wait while the user is using one.
+-    const active = document.activeElement;
+-    if (active && ['SELECT', 'INPUT'].includes(active.tagName)) return;
+     render(state);
+   },
+ };
+ 
+-document.addEventListener('focusout', () => {
+-  if (latest) setTimeout(() => window.framebudget.onState(latest));
+-});
++let addRequest = 0;
++let nextRequest = 1;
+ $('boost').onchange = () => chrome.send('setInputBoost', [$('boost').checked]);
+ $('video').onchange = () => chrome.send('setLiftDuringVideo', [$('video').checked]);
+ $('export').onclick = () => chrome.send('exportSettings');
+@@ -340,12 +454,17 @@ $('import').onchange = async () => {
+ };
+ $('add-site').onsubmit = (event) => {
+   event.preventDefault();
+-  chrome.send('setSiteRule', [$('new-host').value, newFps]);
+-  $('new-host').value = '';
++  // Cleared by onSiteRuleResult() once the host was accepted.
++  addRequest = nextRequest++;
++  chrome.send('setSiteRule', [$('new-host').value, newFps, addRequest]);
+ };
+ 
+ chrome.send('getState');
+-setInterval(() => chrome.send('getState'), 1000);
++// No need to refresh while this page is in a background tab.
++setInterval(() => { if (!document.hidden) chrome.send('getState'); }, 1000);
++document.addEventListener('visibilitychange', () => {
++  if (!document.hidden) chrome.send('getState');
++});
+ )JS";
+ 
+ bool ShouldHandleRequest(const std::string& path) {
+@@ -365,12 +484,18 @@ void HandleRequest(const std::string& path,
+ }
+ 
+ // JS numbers may arrive as doubles.
++// JS numbers may arrive as doubles; only whole numbers in int range count.
+ std::optional<int> GetInt(const base::Value& value) {
+   if (value.is_int()) {
+     return value.GetInt();
+   }
+   if (value.is_double()) {
+-    return static_cast<int>(value.GetDouble());
++    const double d = value.GetDouble();
++    if (std::isfinite(d) && d == std::trunc(d) &&
++        d >= std::numeric_limits<int>::min() &&
++        d <= std::numeric_limits<int>::max()) {
++      return static_cast<int>(d);
++    }
+   }
+   return std::nullopt;
+ }
+@@ -471,13 +596,44 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     SendState();
+   }
+ 
++  // The key to edit for `input`: a host already stored as is (a row on this
++  // page, possibly saved before normalisation changed), or else `input`
++  // normalised as typed.
++  std::string SiteKey(const std::string& input) {
++    if (prefs()->GetDict(framebudget::kSitesPref).Find(input)) {
++      return input;
++    }
++    for (const char* pref : kListPrefs) {
++      if (prefs()->GetList(pref).contains(input)) {
++        return input;
++      }
++    }
++    return framebudget::NormalizeHost(input);
++  }
++
++  // Args: host, FPS, and optionally a request number that the reply echoes.
++  // A negative FPS removes only the FPS rule and keeps the site's other
++  // settings.
+   void HandleSetSiteRule(const base::ListValue& args) {
+-    if (args.size() == 2 && args[0].is_string()) {
+-      const std::string host = framebudget::NormalizeHost(args[0].GetString());
++    if ((args.size() == 2 || args.size() == 3) && args[0].is_string()) {
++      const std::string host = SiteKey(args[0].GetString());
+       std::optional<int> fps = GetInt(args[1]);
+-      if (!host.empty() && fps) {
+-        ScopedDictPrefUpdate(prefs(), framebudget::kSitesPref)
+-            ->Set(host, framebudget::ClampFps(*fps));
++      const base::Value request =
++          args.size() == 3 ? args[2].Clone() : base::Value();
++      AllowJavascript();
++      if (host.empty() || !fps) {
++        CallJavascriptFunction("framebudget.onSiteRuleResult",
++                               base::Value("주소를 알아볼 수 없습니다."),
++                               request);
++      } else {
++        ScopedDictPrefUpdate update(prefs(), framebudget::kSitesPref);
++        if (*fps < 0) {
++          update->Remove(host);
++        } else {
++          update->Set(host, framebudget::ClampFps(*fps));
++        }
++        CallJavascriptFunction("framebudget.onSiteRuleResult",
++                               base::Value(""), request);
+       }
+     }
+     SendState();
+@@ -500,7 +656,7 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+   void SetSiteInList(const char* pref, const base::ListValue& args,
+                      bool in_list_when_true) {
+     if (args.size() == 2 && args[0].is_string() && args[1].is_bool()) {
+-      const std::string host = framebudget::NormalizeHost(args[0].GetString());
++      const std::string host = SiteKey(args[0].GetString());
+       if (!host.empty()) {
+         ScopedListPrefUpdate update(prefs(), pref);
+         update->EraseValue(base::Value(host));
+@@ -581,17 +737,33 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+                              base::Value("JSON 파일을 읽지 못했습니다."));
+       return;
+     }
++    if (std::optional<int> version = in->FindInt("version");
++        version && *version > 1) {
++      CallJavascriptFunction(
++          "framebudget.onImportResult",
++          base::Value("이 브라우저보다 새 버전에서 만든 설정 파일입니다."));
++      return;
++    }
+     int applied = 0;
++    int skipped = 0;
+     for (const char* pref : kIntPrefs) {
+-      if (std::optional<int> v = in->FindInt(Key(pref))) {
+-        prefs()->SetInteger(pref, framebudget::ClampFps(*v));
+-        ++applied;
++      if (const base::Value* v = in->Find(Key(pref))) {
++        if (std::optional<int> fps = GetInt(*v)) {
++          prefs()->SetInteger(pref, framebudget::ClampFps(*fps));
++          ++applied;
++        } else {
++          ++skipped;
++        }
+       }
+     }
+     for (const char* pref : kBoolPrefs) {
+-      if (std::optional<bool> v = in->FindBool(Key(pref))) {
+-        prefs()->SetBoolean(pref, *v);
+-        ++applied;
++      if (const base::Value* v = in->Find(Key(pref))) {
++        if (v->is_bool()) {
++          prefs()->SetBoolean(pref, v->GetBool());
++          ++applied;
++        } else {
++          ++skipped;
++        }
+       }
+     }
+     for (const char* pref : kListPrefs) {
+@@ -601,10 +773,17 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+           if (std::string host = v.is_string()
+                                      ? framebudget::NormalizeHost(v.GetString())
+                                      : std::string();
+-              !host.empty() && !hosts.contains(host)) {
++              host.empty()) {
++            ++skipped;
++          } else if (!hosts.contains(host)) {
+             hosts.Append(std::move(host));
+           }
+         }
++        // A list whose entries are all unusable is a broken file, not a
++        // request to clear the setting.
++        if (hosts.empty() && !list->empty()) {
++          continue;
++        }
+         prefs()->SetList(pref, std::move(hosts));
+         ++applied;
+       }
+@@ -614,18 +793,28 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+       base::DictValue clean;
+       for (const auto [host, value] : *sites) {
+         const std::string normalized = framebudget::NormalizeHost(host);
+-        if (std::optional<int> fps = value.GetIfInt(); fps && !normalized.empty()) {
++        if (std::optional<int> fps = GetInt(value); fps && !normalized.empty()) {
+           clean.Set(normalized, framebudget::ClampFps(*fps));
++        } else {
++          ++skipped;
+         }
+       }
+-      prefs()->SetDict(framebudget::kSitesPref, std::move(clean));
+-      ++applied;
++      if (!clean.empty() || sites->empty()) {
++        prefs()->SetDict(framebudget::kSitesPref, std::move(clean));
++        ++applied;
++      }
+     }
+-    CallJavascriptFunction(
+-        "framebudget.onImportResult",
+-        base::Value(applied ? "설정 " + base::NumberToString(applied) +
+-                                  "개 항목을 불러왔습니다."
+-                            : std::string("불러올 FrameBudget 설정이 없습니다.")));
++    std::string message =
++        applied ? "설정 " + base::NumberToString(applied) +
++                      "개 항목을 불러왔습니다. 사이트 규칙과 사이트 목록은 "
++                      "파일의 내용으로 바뀝니다."
++                : std::string("불러올 FrameBudget 설정이 없습니다.");
++    if (skipped) {
++      message += " 형식이 맞지 않는 값 " + base::NumberToString(skipped) +
++                 "개는 건너뛰었습니다.";
++    }
++    CallJavascriptFunction("framebudget.onImportResult",
++                           base::Value(std::move(message)));
+     SendState();
+   }
+ 
+@@ -664,22 +853,61 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     state.Set("idleFps", prefs()->GetInteger(framebudget::kIdleFpsPref));
+     state.Set("liftDuringVideo",
+               prefs()->GetBoolean(framebudget::kLiftDuringVideoPref));
++    // Command line values win over the saved ones above.
++    base::DictValue overrides;
++    if (command_line.inactive_window_fps) {
++      overrides.Set("inactiveWindowFps", *command_line.inactive_window_fps);
++    }
++    if (command_line.battery_default_fps) {
++      overrides.Set("batteryDefaultFps", *command_line.battery_default_fps);
++    }
++    if (command_line.idle_fps) {
++      overrides.Set("idleFps", *command_line.idle_fps);
++    }
++    if (command_line.lift_during_video) {
++      overrides.Set("liftDuringVideo", true);
++    }
++    state.Set("commandLineOverrides", std::move(overrides));
++    state.Set("idleSeconds",
++              static_cast<int>(framebudget::IdleTimeout().InSeconds()));
+ 
+     const base::ListValue& no_boost =
+         prefs()->GetList(framebudget::kNoInputBoostSitesPref);
+     const base::ListValue& low_res =
+         prefs()->GetList(framebudget::kLowResSitesPref);
++    // Every host with a saved setting, so that one only in a list (e.g. from
++    // an imported file) can be seen and removed too.
++    const base::DictValue& rules = prefs()->GetDict(framebudget::kSitesPref);
++    std::set<std::string> hosts;
++    for (const auto [host, value] : rules) {
++      hosts.insert(host);
++    }
++    for (const base::ListValue* list : {&no_boost, &low_res}) {
++      for (const base::Value& host : *list) {
++        if (host.is_string()) {
++          hosts.insert(host.GetString());
++        }
++      }
++    }
++    const bool global_boost = prefs()->GetBoolean(framebudget::kInputBoostPref);
+     base::ListValue sites;
+-    for (const auto [host, value] :
+-         prefs()->GetDict(framebudget::kSitesPref)) {
+-      if (std::optional<int> fps = value.GetIfInt()) {
+-        base::DictValue site;
+-        site.Set("host", host);
+-        site.Set("fps", *fps);
+-        site.Set("inputBoost", !no_boost.contains(host));
+-        site.Set("lowRes", low_res.contains(host));
+-        sites.Append(std::move(site));
++    for (const std::string& host : hosts) {
++      base::DictValue site;
++      site.Set("host", host);
++      if (std::optional<int> fps = rules.FindInt(host)) {
++        site.Set("fps", framebudget::ClampFps(*fps));
+       }
++      // What applies may come from a parent domain or the command line, not
++      // from this row's own entry; the page then shows it as inherited.
++      const bool own_boost = global_boost && !no_boost.contains(host);
++      const bool boost = framebudget::InputBoostAllowed(*prefs(), host);
++      site.Set("inputBoost", boost);
++      site.Set("inputBoostInherited", global_boost && boost != own_boost);
++      const bool own_low_res = low_res.contains(host);
++      const bool low = framebudget::LowResEnabled(*prefs(), host);
++      site.Set("lowRes", low);
++      site.Set("lowResInherited", low != own_low_res);
++      sites.Append(std::move(site));
+     }
+     state.Set("sites", std::move(sites));
+ 
+@@ -713,17 +941,25 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+       const framebudget::Decision decision = helper->Decide();
+       base::DictValue tab;
+       tab.Set("id", helper->id());
+-      tab.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
++
+       tab.Set("host", helper->host());
+       tab.Set("fps", decision.fps);
+       tab.Set("source", framebudget::SourceId(decision.source));
+       tab.Set("rule", decision.rule);
+-      tab.Set("boosted", helper->boosted());
++
+       tab.Set("hasOverride", helper->tab_override().has_value());
+-      // Shown on the next refresh; the page polls every second.
+-      helper->RequestStats();
+-      tab.Set("drawnFrames", static_cast<double>(helper->drawn_frames()));
+-      tab.Set("skippedFrames", static_cast<double>(helper->skipped_frames()));
++      // Shown tabs refresh these every 2 seconds; hidden tabs draw nothing.
++      tab.Set("web", contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
++      // Values that change every couple of seconds go in "stats", which the
++      // page leaves out when deciding whether to rebuild its controls.
++      base::DictValue stats;
++      stats.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
++      stats.Set("boosted", helper->boosted());
++      stats.Set("drawn", static_cast<double>(helper->drawn_frames()));
++      stats.Set("skipped", static_cast<double>(helper->skipped_frames()));
++      stats.Set("time",
++                (helper->stats_time() - base::TimeTicks()).InMillisecondsF());
++      tab.Set("stats", std::move(stats));
+       tabs.Append(std::move(tab));
+     }
+     state.Set("tabs", std::move(tabs));
+@@ -732,8 +968,15 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     std::vector<std::pair<std::string, FrameBudgetTabHelper::SiteTotals>>
+         by_site(FrameBudgetTabHelper::GetSiteTotals(context()).begin(),
+                 FrameBudgetTabHelper::GetSiteTotals(context()).end());
+-    std::ranges::sort(by_site, std::greater<>(),
+-                      [](const auto& site) { return site.second.skipped; });
++    // Most skipped first; ties by host so the order does not jump around.
++    std::ranges::sort(by_site, [](const auto& a, const auto& b) {
++      return std::tie(b.second.skipped, a.first) <
++             std::tie(a.second.skipped, b.first);
++    });
++    constexpr size_t kMaxSiteTotals = 50;
++    if (by_site.size() > kMaxSiteTotals) {
++      by_site.resize(kMaxSiteTotals);
++    }
+     base::ListValue site_totals;
+     for (const auto& [host, totals] : by_site) {
+       base::DictValue site;
+-- 
+2.53.0
+

@@ -1,0 +1,244 @@
+From 2e864799b9d5c29aa34a5196063d6e2426d71696 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:21:09 +0900
+Subject: [PATCH 1/3] =?UTF-8?q?fix:=20viz=C2=B7content=20=EC=A0=84?=
+ =?UTF-8?q?=EC=B2=B4=20=EA=B2=80=ED=86=A0=EB=A1=9C=20=EC=B0=BE=EC=9D=80=20?=
+ =?UTF-8?q?=EA=B2=B0=ED=95=A8=20=EC=88=98=EC=A0=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- HostFrameSinkManager: GPU 연결이 끊긴 동안 frame_sink_manager_가 null인데
+  FrameBudget 호출이 확인 없이 역참조했다. 간격은 기록만 하고 재연결 때
+  보내며, 통계 조회는 (0, 0)을 돌려준다.
+- 영상 cadence 쓰로틀이 FrameBudget 상한보다 짧은 간격을 이겨서, 15FPS 탭에서
+  영상이 재생되면 상한이 무시됐다. FrameSinkThrottler에 FrameBudget floor를
+  두어 begin frame 간격이 그보다 짧아지지 않게 한다.
+- InvalidateFrameSinkId가 싱크를 파괴한 뒤에 예산을 지워, 파괴 중의 재계산이
+  하위 싱크에 지울 예산을 다시 적용했다. 먼저 지운다. 하위 싱크 재계산 때
+  상한 표시와 floor도 초기화한다.
+- SetFrameBudgetDeviceScaleFactor가 프레임 위젯이 없어 실패해도 알리지 않아
+  호출 쪽이 적용됐다고 기록했다. 성공 여부를 돌려준다. 통계·저해상도 API의
+  주석이 서로 뒤섞여 있던 것도 바로잡는다.
+---
+ .../viz/host/host_frame_sink_manager.cc       | 10 ++++++++-
+ .../compositor_frame_sink_support.h           |  5 +++++
+ .../frame_sinks/frame_sink_manager_impl.cc    | 10 ++++++++-
+ .../frame_sinks/frame_sink_throttler.cc       |  8 ++++++-
+ .../frame_sinks/frame_sink_throttler.h        |  6 ++++++
+ .../frame_rate_throttling.cc                  |  7 ++++---
+ .../public/browser/frame_rate_throttling.h    | 21 +++++++++++--------
+ 7 files changed, 52 insertions(+), 15 deletions(-)
+
+diff --git a/components/viz/host/host_frame_sink_manager.cc b/components/viz/host/host_frame_sink_manager.cc
+index f2f03dc0d2..341436666f 100644
+--- a/components/viz/host/host_frame_sink_manager.cc
++++ b/components/viz/host/host_frame_sink_manager.cc
+@@ -464,12 +464,20 @@ void HostFrameSinkManager::SetFrameBudgetInterval(
+   } else {
+     frame_budget_intervals_.erase(frame_sink_id);
+   }
+-  frame_sink_manager_->SetFrameBudgetInterval(frame_sink_id, interval);
++  // Viz may be disconnected (e.g. the GPU process just died); the interval is
++  // sent again from RegisterAfterConnectionLoss().
++  if (frame_sink_manager_) {
++    frame_sink_manager_->SetFrameBudgetInterval(frame_sink_id, interval);
++  }
+ }
+ 
+ void HostFrameSinkManager::GetFrameBudgetStats(
+     const FrameSinkId& frame_sink_id,
+     base::OnceCallback<void(uint64_t, uint64_t)> callback) {
++  if (!frame_sink_manager_) {
++    std::move(callback).Run(0, 0);
++    return;
++  }
+   frame_sink_manager_->GetFrameBudgetStats(frame_sink_id, std::move(callback));
+ }
+ 
+diff --git a/components/viz/service/frame_sinks/compositor_frame_sink_support.h b/components/viz/service/frame_sinks/compositor_frame_sink_support.h
+index b119cb77fd..f77bc7ee72 100644
+--- a/components/viz/service/frame_sinks/compositor_frame_sink_support.h
++++ b/components/viz/service/frame_sinks/compositor_frame_sink_support.h
+@@ -179,6 +179,11 @@ class VIZ_SERVICE_EXPORT CompositorFrameSinkSupport
+   // 100 Hz display would otherwise give 33 FPS).
+   void SetThrottleIntervalIsCap(bool is_cap) { throttle_interval_is_cap_ = is_cap; }
+ 
++  // FrameBudget: see FrameSinkThrottler::SetFrameBudgetFloor().
++  void SetFrameBudgetFloor(base::TimeDelta interval) {
++    throttler_.SetFrameBudgetFloor(interval);
++  }
++
+   // FrameBudget statistics since this frame sink was created.
+   uint64_t frame_budget_drawn_frames() const { return frame_budget_drawn_; }
+   uint64_t frame_budget_skipped_frames() const { return frame_budget_skipped_; }
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+index 2cbfc484c8..3fa84621c8 100644
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+@@ -229,12 +229,15 @@ void FrameSinkManagerImpl::InvalidateFrameSinkId(
+ 
+   pending_non_empty_frame_notifications_.erase(frame_sink_id);
+ 
++  // Drop the FrameBudget interval before the sink goes away, so the throttling
++  // update that destroying it triggers no longer applies it to children.
++  frame_budget_intervals_.erase(frame_sink_id);
++
+   // Destroy the [Root]CompositorFrameSinkImpl if there is one.
+   sink_map_.erase(frame_sink_id);
+   root_sink_map_.erase(frame_sink_id);
+ 
+   frame_sink_data_.erase(frame_sink_id);
+-  frame_budget_intervals_.erase(frame_sink_id);
+ }
+ 
+ void FrameSinkManagerImpl::RequestNonEmptyFrameNotification(
+@@ -1243,6 +1246,9 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
+                     if (auto* support = GetFrameSinkForId(child_id)) {
+                       support->SetThrottleInterval(default_throttle);
+                       support->SetAllowThrottling(true);
++                      // FrameBudget state is reapplied below if it still holds.
++                      support->SetThrottleIntervalIsCap(false);
++                      support->SetFrameBudgetFloor(base::TimeDelta());
+                     }
+                   });
+ 
+@@ -1375,6 +1381,7 @@ void FrameSinkManagerImpl::ApplyThrottlingRules(
+                                           ? throttle_interval_
+                                           : global_throttle;
+       support->SetThrottleInterval(std::max(budget, current));
++      support->SetFrameBudgetFloor(budget);
+       // The budget is a cap whenever it sets the rate, including a tie with
+       // another throttle; otherwise viz would round it to the nearest vsync.
+       support->SetThrottleIntervalIsCap(budget >= current);
+@@ -1401,6 +1408,7 @@ void FrameSinkManagerImpl::UpdateThrottling() {
+     support->SetThrottleInterval(gloabl_throttle);
+     support->SetAllowThrottling(true);
+     support->SetThrottleIntervalIsCap(false);
++    support->SetFrameBudgetFloor(base::TimeDelta());
+   }
+ 
+   ApplyThrottlingRules(frame_sink_ids_to_throttle_, frame_budget_intervals_,
+diff --git a/components/viz/service/frame_sinks/frame_sink_throttler.cc b/components/viz/service/frame_sinks/frame_sink_throttler.cc
+index 80ec37aca4..8b6dda782e 100644
+--- a/components/viz/service/frame_sinks/frame_sink_throttler.cc
++++ b/components/viz/service/frame_sinks/frame_sink_throttler.cc
+@@ -28,6 +28,11 @@ void FrameSinkThrottler::SetAllowThrottling(bool allowed) {
+   UpdateBeginFrameInterval();
+ }
+ 
++void FrameSinkThrottler::SetFrameBudgetFloor(base::TimeDelta interval) {
++  frame_budget_floor_ = interval;
++  UpdateBeginFrameInterval();
++}
++
+ void FrameSinkThrottler::SetCadenceThrottleInterval(base::TimeDelta interval) {
+   if (cadence_throttle_interval_ == interval) {
+     return;
+@@ -67,7 +72,8 @@ void FrameSinkThrottler::UpdateBeginFrameInterval() {
+     interval = cadence_throttle_interval_;
+   }
+ 
+-  begin_frame_interval_ = interval;
++  // A FrameBudget limit is a promise to the user, so it also caps video.
++  begin_frame_interval_ = std::max(interval, frame_budget_floor_);
+ }
+ 
+ bool FrameSinkThrottler::IsThrottledBySimpleCadence() const {
+diff --git a/components/viz/service/frame_sinks/frame_sink_throttler.h b/components/viz/service/frame_sinks/frame_sink_throttler.h
+index 1ee68a497f..8567afd7b2 100644
+--- a/components/viz/service/frame_sinks/frame_sink_throttler.h
++++ b/components/viz/service/frame_sinks/frame_sink_throttler.h
+@@ -41,6 +41,11 @@ class VIZ_SERVICE_EXPORT FrameSinkThrottler {
+   // stutter.
+   void SetCadenceThrottleInterval(base::TimeDelta interval);
+ 
++  // FrameBudget: the begin frame interval never gets shorter than |interval|,
++  // not even for a simple video cadence, which otherwise wins over the
++  // throttle interval. Zero removes the floor.
++  void SetFrameBudgetFloor(base::TimeDelta interval);
++
+   // Sets the last known vsync interval, used to calculate simple cadence.
+   void SetLastKnownVsync(base::TimeDelta interval,
+                          base::TimeDelta unthrottled_interval);
+@@ -76,6 +81,7 @@ class VIZ_SERVICE_EXPORT FrameSinkThrottler {
+   // For example, throttling from 60hz to 30hz works while throttling from 60hz
+   // to 24hz does not.
+   base::TimeDelta cadence_throttle_interval_;
++  base::TimeDelta frame_budget_floor_;
+ 
+   // If non-zero, this represents the duration of time in between sending two
+   // consecutive frames. If zero, no throttling would be applied.
+diff --git a/content/browser/performance_manager/frame_rate_throttling.cc b/content/browser/performance_manager/frame_rate_throttling.cc
+index c6ef4ac881..877c025b20 100644
+--- a/content/browser/performance_manager/frame_rate_throttling.cc
++++ b/content/browser/performance_manager/frame_rate_throttling.cc
+@@ -76,17 +76,17 @@ void GetFrameBudgetStats(
+                                                   std::move(callback));
+ }
+ 
+-void SetFrameBudgetDeviceScaleFactor(RenderWidgetHost* widget,
++bool SetFrameBudgetDeviceScaleFactor(RenderWidgetHost* widget,
+                                      float device_scale_factor) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   auto& frame_widget =
+       static_cast<RenderWidgetHostImpl*>(widget)->GetAssociatedFrameWidget();
+   if (!frame_widget) {
+-    return;
++    return false;
+   }
+   if (device_scale_factor <= 0) {
+     frame_widget->DisableDeviceEmulation();
+-    return;
++    return true;
+   }
+   blink::DeviceEmulationParams params;
+   params.screen_type = blink::mojom::EmulatedScreenType::kDesktop;
+@@ -94,6 +94,7 @@ void SetFrameBudgetDeviceScaleFactor(RenderWidgetHost* widget,
+   params.scale = 1;
+   frame_widget->EnableDeviceEmulation(
+       params, blink::mojom::DeviceEmulationCacheBehavior::kKeepCache);
++  return true;
+ }
+ 
+ }  // namespace content
+diff --git a/content/public/browser/frame_rate_throttling.h b/content/public/browser/frame_rate_throttling.h
+index 4d1d6acd5a..294df0efd5 100644
+--- a/content/public/browser/frame_rate_throttling.h
++++ b/content/public/browser/frame_rate_throttling.h
+@@ -72,20 +72,23 @@ CONTENT_EXPORT void SetFrameBudgetForFrameSink(
+     const viz::FrameSinkId& frame_sink_id,
+     base::TimeDelta interval);
+ 
+-// FrameBudget: makes the page in `widget` render at `device_scale_factor`
+-// (e.g. 0.5) while keeping its layout size; the compositor scales the result
+-// up. Pages that size canvases by devicePixelRatio then draw fewer pixels. A
+-// non-positive value turns it off. This uses the same mechanism as DevTools
+-// device emulation and replaces any emulation DevTools has set on `widget`.
+-// FrameBudget: reports frames drawn and BeginFrames skipped by throttling for
+-// `frame_sink_id` and its descendants since they were created. Reports zeros
+-// when viz is unavailable.
++// FrameBudget: reports, for `frame_sink_id` and its current descendants, the
++// compositor frames submitted and the BeginFrames a client asked for but did
++// not get because of throttling (by FrameBudget or any other throttle). The
++// counts are per frame sink since it was created, so the total can go down
++// when a child goes away. Reports zeros when viz is unavailable.
+ CONTENT_EXPORT void GetFrameBudgetStats(
+     const viz::FrameSinkId& frame_sink_id,
+     base::OnceCallback<void(uint64_t drawn_frames, uint64_t skipped_frames)>
+         callback);
+ 
+-CONTENT_EXPORT void SetFrameBudgetDeviceScaleFactor(RenderWidgetHost* widget,
++// FrameBudget: makes the page in `widget` render at `device_scale_factor`
++// (e.g. 0.5) while keeping its layout size; the compositor scales the result
++// up. Pages that size canvases by devicePixelRatio then draw fewer pixels. A
++// non-positive value turns it off. This uses the same mechanism as DevTools
++// device emulation and replaces any emulation DevTools has set on `widget`.
++// Returns false if the widget could not take it yet (no frame widget bound).
++CONTENT_EXPORT bool SetFrameBudgetDeviceScaleFactor(RenderWidgetHost* widget,
+                                                     float device_scale_factor);
+ 
+ }  // namespace content
+-- 
+2.53.0
+

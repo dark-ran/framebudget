@@ -1,0 +1,598 @@
+From fc85dec2a51442cc006520d20c8e559bb39fcd89 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:21:09 +0900
+Subject: [PATCH 2/3] =?UTF-8?q?fix:=20=EC=A0=95=EC=B1=85=C2=B7=ED=83=AD=20?=
+ =?UTF-8?q?=ED=97=AC=ED=8D=BC=20=EC=A0=84=EC=B2=B4=20=EA=B2=80=ED=86=A0?=
+ =?UTF-8?q?=EB=A1=9C=20=EC=B0=BE=EC=9D=80=20=EA=B2=B0=ED=95=A8=20=EC=88=98?=
+ =?UTF-8?q?=EC=A0=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 다른 출처 iframe의 입력이 입력 해제·입력 없음 판정에 잡히지 않았다. 메인
+  위젯만 감시했기 때문이다. 페이지의 모든 위젯(메인과 cross-process 하위
+  프레임)을 감시한다.
+- 입력 해제가 탭 고정(최우선)까지 풀었다. 탭 고정은 입력으로 풀지 않는다.
+- 통계: viz 합계가 줄면(하위 프레임 제거, 재시작) 응답을 계속 버려 멈췄고,
+  뒤로 가기 캐시로 돌아온 페이지는 이미 더한 값을 다시 더했다. 요청 번호로
+  늦은 응답을 버리고, 싱크가 바뀌거나 합계가 줄면 기준만 다시 잡는다.
+- 실행 옵션 규칙이 있는 사이트에서 규칙 저장 후 탭 고정을 지워 값이 바뀌었다.
+  규칙이 같은 값을 줄 때만 지운다.
+- 탭이 닫힐 때 창·전원 구독을 정리하지 않았다. 통계 타이머는 보일 때만 돈다.
+- 저해상도 적용이 실패하면 기억해 두고 재시도한다.
+- NormalizeHost를 GURL 파싱으로 바꿔 사용자 정보·포트·IDN·IPv6를 브라우저와
+  같게 처리하고, 숫자만인 주소는 거부한다. IP 주소는 하위 도메인으로 맞추지
+  않는다('0.1'이 192.168.0.1에 걸리던 문제). 탭 주소 끝의 '.'은 떼고 비교한다.
+- 배터리 기본값은 일반 기본값보다 낮을 때만 쓴다.
+---
+ chrome/browser/ui/framebudget/BUILD.gn        |   1 +
+ .../ui/framebudget/framebudget_policy.cc      |  88 ++++++----
+ .../ui/framebudget/framebudget_policy.h       |   9 +-
+ .../ui/framebudget/framebudget_tab_helper.cc  | 155 +++++++++++-------
+ .../ui/framebudget/framebudget_tab_helper.h   |  52 ++++--
+ 5 files changed, 202 insertions(+), 103 deletions(-)
+
+diff --git a/chrome/browser/ui/framebudget/BUILD.gn b/chrome/browser/ui/framebudget/BUILD.gn
+index 83b09a70c2..0a3e998015 100644
+--- a/chrome/browser/ui/framebudget/BUILD.gn
++++ b/chrome/browser/ui/framebudget/BUILD.gn
+@@ -13,6 +13,7 @@ source_set("policy") {
+     "//base",
+     "//components/pref_registry",
+     "//components/prefs",
++    "//url",
+   ]
+ }
+ 
+diff --git a/chrome/browser/ui/framebudget/framebudget_policy.cc b/chrome/browser/ui/framebudget/framebudget_policy.cc
+index eab02806b7..27fff45901 100644
+--- a/chrome/browser/ui/framebudget/framebudget_policy.cc
++++ b/chrome/browser/ui/framebudget/framebudget_policy.cc
+@@ -17,6 +17,8 @@
+ #include "base/values.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
++#include "url/url_util.h"
++#include "url/gurl.h"
+ 
+ namespace framebudget {
+ 
+@@ -44,10 +46,19 @@ std::optional<int> ParseFps(std::string_view value) {
+   return ClampFps(fps);
+ }
+ 
+-// True if `host` is `site` or one of its subdomains.
++bool IsIPAddress(std::string_view host) {
++  return host.starts_with('[') || url::HostIsIPAddress(host);
++}
++
++// True if `host` is `site` or one of its subdomains. IP addresses have no
++// subdomains, so "0.1" must not match "192.168.0.1".
+ bool HostMatches(std::string_view host, std::string_view site) {
+-  return host == site || (host.ends_with(site) && host.size() > site.size() &&
+-                          host[host.size() - site.size() - 1] == '.');
++  if (host == site) {
++    return true;
++  }
++  return !IsIPAddress(host) && !IsIPAddress(site) && host.ends_with(site) &&
++         host.size() > site.size() &&
++         host[host.size() - site.size() - 1] == '.';
+ }
+ 
+ }  // namespace
+@@ -166,24 +177,26 @@ Decision DecideIgnoringWindow(const PrefService& prefs,
+       return {ClampFps(*fps), Source::kSavedSite, std::string(candidate)};
+     }
+     const size_t dot = candidate.find('.');
+-    if (dot == std::string_view::npos) {
++    if (dot == std::string_view::npos || IsIPAddress(host)) {
+       break;
+     }
+     candidate = candidate.substr(dot + 1);
+   }
+ 
++  const Decision normal =
++      command_line.default_fps
++          ? Decision{*command_line.default_fps, Source::kCommandLineDefault, ""}
++          : Decision{ClampFps(prefs.GetInteger(kDefaultFpsPref)),
++                     Source::kSavedDefault, ""};
+   if (OnBattery()) {
++    // Being on battery is a reason to draw less, never more.
+     const int fps = command_line.battery_default_fps.value_or(
+         ClampFps(prefs.GetInteger(kBatteryDefaultFpsPref)));
+-    if (fps > 0) {
++    if (fps > 0 && (normal.fps == 0 || fps < normal.fps)) {
+       return {fps, Source::kBatteryDefault, ""};
+     }
+   }
+-  if (command_line.default_fps) {
+-    return {*command_line.default_fps, Source::kCommandLineDefault, ""};
+-  }
+-  return {ClampFps(prefs.GetInteger(kDefaultFpsPref)), Source::kSavedDefault,
+-          ""};
++  return normal;
+ }
+ 
+ }  // namespace
+@@ -286,29 +299,48 @@ int ClampFps(int fps) {
+ }
+ 
+ std::string NormalizeHost(std::string_view input) {
+-  std::string_view host = base::TrimWhitespaceASCII(input, base::TRIM_ALL);
+-  if (const size_t scheme = host.find("://");
+-      scheme != std::string_view::npos) {
+-    host = host.substr(scheme + 3);
++  const std::string text(base::TrimWhitespaceASCII(input, base::TRIM_ALL));
++  if (text.empty()) {
++    return std::string();
++  }
++  // Parse the way the browser does, so that user info and ports are dropped,
++  // letters are lower-cased, IDNs become punycode and IPv6 keeps its
++  // brackets, matching GURL::host() of the pages the rule should apply to.
++  // A scheme only counts before the path ("a.com/?u=http://b" has none).
++  const size_t scheme_end = text.find("://");
++  const bool has_scheme = scheme_end != std::string::npos &&
++                          scheme_end < text.find_first_of("/?#");
++  GURL url(has_scheme ? text : base::StrCat({"http://", text}));
++  // A bare IPv6 literal ("::1") only parses inside brackets.
++  bool bare_ipv6 = false;
++  if (!url.is_valid() && !has_scheme && !text.starts_with('[') &&
++      std::ranges::count(text, ':') >= 2) {
++    url = GURL(base::StrCat({"http://[", text, "]"}));
++    bare_ipv6 = true;
++  }
++  if (!url.is_valid() || !url.has_host()) {
++    return std::string();
+   }
+-  // GURL keeps IPv6 literals in brackets ("[::1]"), so cut at the closing
+-  // bracket rather than at the first ':', which would leave just "[".
+-  if (host.starts_with('[')) {
+-    const size_t end = host.find(']');
+-    return end == std::string_view::npos
+-               ? std::string()
+-               : base::ToLowerASCII(host.substr(0, end + 1));
++  // GURL reads a bare number such as "2024" as an IPv4 address (0.0.7.232),
++  // which is not what anyone typing it means.
++  std::string_view authority =
++      std::string_view(text).substr(has_scheme ? text.find("://") + 3 : 0);
++  authority = authority.substr(0, authority.find_first_of("/?#"));
++  if (const size_t at = authority.rfind('@'); at != std::string_view::npos) {
++    authority = authority.substr(at + 1);
+   }
+-  host = host.substr(0, host.find_first_of("/?#"));
+-  // A bare IPv6 literal ("::1") has several colons; give it brackets.
+-  if (std::ranges::count(host, ':') >= 2) {
+-    return base::StrCat({"[", base::ToLowerASCII(host), "]"});
++  const std::string_view typed_host = authority.substr(0, authority.find(':'));
++  if (!bare_ipv6 && !typed_host.empty() &&
++      std::ranges::all_of(typed_host, [](char c) {
++        return base::IsAsciiDigit(c);
++      })) {
++    return std::string();
+   }
+-  host = host.substr(0, host.find(':'));
++  std::string host(url.host());
+   while (host.ends_with('.')) {
+-    host.remove_suffix(1);
++    host.pop_back();
+   }
+-  return base::ToLowerASCII(host);
++  return host;
+ }
+ 
+ }  // namespace framebudget
+diff --git a/chrome/browser/ui/framebudget/framebudget_policy.h b/chrome/browser/ui/framebudget/framebudget_policy.h
+index 63cc5293cd..6e27db7a81 100644
+--- a/chrome/browser/ui/framebudget/framebudget_policy.h
++++ b/chrome/browser/ui/framebudget/framebudget_policy.h
+@@ -32,7 +32,8 @@ inline constexpr char kInactiveWindowFpsPref[] =
+     "framebudget.inactive_window_fps";
+ // FPS for a tab that has had no input for IdleTimeout(). 0 turns it off.
+ inline constexpr char kIdleFpsPref[] = "framebudget.idle_fps";
+-// Default FPS while on battery power. 0 keeps the normal default.
++// Default FPS while on battery power, used only when it is lower than the
++// normal default. 0 keeps the normal default.
+ inline constexpr char kBatteryDefaultFpsPref[] =
+     "framebudget.battery_default_fps";
+ // Whether user input briefly lifts the limit of a tab.
+@@ -139,9 +140,9 @@ std::string_view SourceId(Source source);
+ // Clamps `fps` into [0, 240]; anything not positive means no limit.
+ int ClampFps(int fps);
+ 
+-// Lower-cases `input` and strips a scheme, path and port, so that
+-// "https://Example.com/x" becomes "example.com". IPv6 literals keep their
+-// brackets, matching GURL::host(): "http://[::1]:80/" and "::1" become "[::1]". Returns an empty string if
++// Turns what a user typed into the host GURL::host() would give, so that
++// "https://user@Example.com:8080/x" becomes "example.com", "한글.kr" becomes
++// its punycode, and "http://[::1]:80/" and "::1" become "[::1]". Returns an empty string if
+ // nothing usable is left.
+ std::string NormalizeHost(std::string_view input);
+ 
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+index 8665676534..7c6e0f8724 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+@@ -131,17 +131,7 @@ FrameBudgetTabHelper::FrameBudgetTabHelper(content::WebContents* web_contents)
+       content::WebContentsUserData<FrameBudgetTabHelper>(*web_contents),
+       id_(NextId()) {
+   Registry().push_back(this);
+-  // Collect the per-site totals while the tab is shown; hidden tabs draw
+-  // nothing.
+-  stats_timer_.Start(FROM_HERE, base::Seconds(2),
+-                     base::BindRepeating(
+-                         [](FrameBudgetTabHelper* helper) {
+-                           if (helper->web_contents()->GetVisibility() ==
+-                               content::Visibility::VISIBLE) {
+-                             helper->RequestStats();
+-                           }
+-                         },
+-                         base::Unretained(this)));
++  UpdateStatsTimer();
+   base::PowerMonitor::GetInstance()->AddPowerStateObserver(this);
+   pref_change_registrar_.Init(prefs());
+   for (const char* pref :
+@@ -217,8 +207,11 @@ void FrameBudgetTabHelper::SaveAsSiteRule() {
+               : decision.fps;
+   }
+   ScopedDictPrefUpdate(prefs(), framebudget::kSitesPref)->Set(site, fps);
+-  // The saved rule now gives the same FPS, so the override is redundant.
+-  SetTabOverride(std::nullopt);
++  // The override is redundant only if the rules now give the same FPS; a
++  // command line rule for the site outranks the saved one.
++  if (framebudget::Decide(*prefs(), site, std::nullopt).fps == fps) {
++    SetTabOverride(std::nullopt);
++  }
+ }
+ 
+ framebudget::Decision FrameBudgetTabHelper::Decide() const {
+@@ -227,13 +220,21 @@ framebudget::Decision FrameBudgetTabHelper::Decide() const {
+ }
+ 
+ std::string FrameBudgetTabHelper::host() const {
+-  return std::string(web_contents()->GetLastCommittedURL().host());
++  // GURL keeps a trailing dot ("example.com."); rules are stored without it.
++  std::string_view host = web_contents()->GetLastCommittedURL().host();
++  while (host.ends_with('.')) {
++    host.remove_suffix(1);
++  }
++  return std::string(host);
+ }
+ 
+ void FrameBudgetTabHelper::RenderFrameCreated(
+     content::RenderFrameHost* render_frame_host) {
+   if (render_frame_host == web_contents()->GetPrimaryMainFrame()) {
+     Apply();
++  } else if (render_frame_host->IsCrossProcessSubframe()) {
++    // A cross-origin iframe gets input through its own widget.
++    ObserveWidget(render_frame_host->GetRenderWidgetHost());
+   }
+ }
+ 
+@@ -262,12 +263,20 @@ void FrameBudgetTabHelper::OnIdle() {
+ }
+ 
+ void FrameBudgetTabHelper::WebContentsDestroyed() {
++  if (indicator_timer_.IsRunning()) {
++    HideIndicator();
++  }
+   boost_timer_.Stop();
+   idle_timer_.Stop();
+   stats_timer_.Stop();
+   indicator_timer_.Stop();
+-  input_observation_.Reset();
+-  widget_observation_.Reset();
++  // Nothing may call Apply() once web_contents() is gone.
++  tab_inserted_subscription_ = {};
++  window_active_subscription_ = {};
++  window_inactive_subscription_ = {};
++  base::PowerMonitor::GetInstance()->RemovePowerStateObserver(this);
++  input_observations_.RemoveAllObservations();
++  widget_observations_.RemoveAllObservations();
+   pref_change_registrar_.RemoveAll();
+   content::SetFrameBudgetForFrameSink(applied_frame_sink_id_,
+                                       base::TimeDelta());
+@@ -279,20 +288,25 @@ void FrameBudgetTabHelper::OnInputEvent(const content::RenderWidgetHost& widget,
+                                         InputEventSource source) {
+   // Moving the mouse also shows the user is there, though it does not lift
+   // the limit like the input boost does.
+-  if (IsActiveInput(event) ||
+-      event.GetType() == blink::WebInputEvent::Type::kMouseMove) {
+-    RestartIdleTimer();
+-    if (idle_) {
+-      idle_ = false;
+-      Apply();
+-    }
++  if (IsActiveInput(event)) {
++    OnUserActivity(/*boost=*/true);
++  } else if (event.GetType() == blink::WebInputEvent::Type::kMouseMove) {
++    OnUserActivity(/*boost=*/false);
++  }
++}
++
++void FrameBudgetTabHelper::OnUserActivity(bool boost) {
++  RestartIdleTimer();
++  if (idle_) {
++    idle_ = false;
++    Apply();
+   }
+-  if (!IsActiveInput(event) ||
+-      !framebudget::InputBoostAllowed(*prefs(), host())) {
++  if (!boost || !framebudget::InputBoostAllowed(*prefs(), host())) {
+     return;
+   }
+-  // Nothing to lift on an unlimited tab.
+-  if (!boosted_ && Decide().fps == 0) {
++  // Nothing to lift on an unlimited tab, and a tab override is the user's
++  // explicit choice, which input does not lift.
++  if (!boosted_ && (tab_override_fps_ || Decide().fps == 0)) {
+     return;
+   }
+   boost_timer_.Start(FROM_HERE, kBoostDuration,
+@@ -313,12 +327,14 @@ void FrameBudgetTabHelper::PrimaryMainFrameRenderProcessGone(
+   applied_interval_ = base::TimeDelta();
+   low_res_frame_sink_id_ = viz::FrameSinkId();
+   applied_low_res_ = false;
++  // The reloaded page counts from 0 in a new viz support.
++  stats_frame_sink_id_ = viz::FrameSinkId();
+ }
+ 
+ void FrameBudgetTabHelper::RenderWidgetHostDestroyed(
+     content::RenderWidgetHost* widget) {
+-  input_observation_.Reset();
+-  widget_observation_.Reset();
++  input_observations_.RemoveObservation(widget);
++  widget_observations_.RemoveObservation(widget);
+ }
+ 
+ void FrameBudgetTabHelper::MediaStartedPlaying(
+@@ -374,24 +390,30 @@ void FrameBudgetTabHelper::RequestStats() {
+   content::GetFrameBudgetStats(
+       widget->GetFrameSinkId(),
+       base::BindOnce(&FrameBudgetTabHelper::OnStats,
+-                     weak_factory_.GetWeakPtr(), widget->GetFrameSinkId(),
+-                     host()));
++                     weak_factory_.GetWeakPtr(), ++stats_requests_,
++                     widget->GetFrameSinkId(), host()));
+ }
+ 
+-void FrameBudgetTabHelper::OnStats(viz::FrameSinkId frame_sink_id,
++void FrameBudgetTabHelper::OnStats(uint64_t request,
++                                   viz::FrameSinkId frame_sink_id,
+                                    std::string host,
+                                    uint64_t drawn_frames,
+                                    uint64_t skipped_frames) {
+-  if (frame_sink_id != stats_frame_sink_id_) {
+-    stats_frame_sink_id_ = frame_sink_id;
+-    drawn_frames_ = 0;
+-    skipped_frames_ = 0;
+-  }
+-  // Replies can arrive out of order; counts only ever grow.
+-  if (drawn_frames < drawn_frames_ || skipped_frames < skipped_frames_) {
++  // Ignore replies older than one already used.
++  if (request <= stats_replied_) {
+     return;
+   }
+-  if (!host.empty()) {
++  stats_replied_ = request;
++  stats_time_ = base::TimeTicks::Now();
++  // A different frame sink (a new page, or one restored from the back/forward
++  // cache with counts already added), or a total that went down because a
++  // child frame went away or viz restarted: start again from these counts
++  // without adding them to the site totals.
++  const bool rebase = frame_sink_id != stats_frame_sink_id_ ||
++                      drawn_frames < drawn_frames_ ||
++                      skipped_frames < skipped_frames_;
++  stats_frame_sink_id_ = frame_sink_id;
++  if (!rebase && !host.empty()) {
+     SiteTotals& site =
+         SiteTotalsData::Get(web_contents()->GetBrowserContext())->totals[host];
+     site.drawn += drawn_frames - drawn_frames_;
+@@ -449,6 +471,7 @@ void FrameBudgetTabHelper::OnWindowActivationChanged(
+ }
+ 
+ void FrameBudgetTabHelper::OnVisibilityChanged(content::Visibility visibility) {
++  UpdateStatsTimer();
+   // Coming back to a tab (e.g. Ctrl+Tab) is user activity even though the key
+   // press itself goes to the browser, not the page.
+   if (visibility == content::Visibility::VISIBLE) {
+@@ -457,6 +480,25 @@ void FrameBudgetTabHelper::OnVisibilityChanged(content::Visibility visibility) {
+   }
+ }
+ 
++void FrameBudgetTabHelper::UpdateStatsTimer() {
++  // Hidden tabs draw nothing, so collect only while the tab is shown.
++  if (web_contents()->GetVisibility() != content::Visibility::VISIBLE) {
++    stats_timer_.Stop();
++  } else if (!stats_timer_.IsRunning()) {
++    stats_timer_.Start(FROM_HERE, base::Seconds(2),
++                       base::BindRepeating(&FrameBudgetTabHelper::OnStatsTimer,
++                                           base::Unretained(this)));
++  }
++}
++
++void FrameBudgetTabHelper::OnStatsTimer() {
++  RequestStats();
++  // Low resolution could not be applied yet (the widget was not ready); retry.
++  if (low_res_pending_) {
++    Apply();
++  }
++}
++
+ void FrameBudgetTabHelper::ResetIdle() {
+   idle_ = false;
+   RestartIdleTimer();
+@@ -485,16 +527,21 @@ void FrameBudgetTabHelper::Apply() {
+ 
+   // A new widget starts without emulation, so re-send when the widget changes.
+   const bool low_res = framebudget::LowResEnabled(*prefs(), host());
+-  if (widget && (frame_sink_id != low_res_frame_sink_id_ ||
+-                 low_res != applied_low_res_)) {
+-    if (low_res || applied_low_res_) {
+-      content::SetFrameBudgetDeviceScaleFactor(
+-          widget, low_res ? framebudget::kLowResScale : 0);
++  if (!widget || (frame_sink_id == low_res_frame_sink_id_ &&
++                  low_res == applied_low_res_)) {
++    low_res_pending_ = false;
++  } else {
++    // Remember it only once the widget took it; until then OnStatsTimer()
++    // keeps retrying, also when the widget changed in between.
++    low_res_pending_ = (low_res || applied_low_res_) &&
++                       !content::SetFrameBudgetDeviceScaleFactor(
++                           widget, low_res ? framebudget::kLowResScale : 0);
++    if (!low_res_pending_) {
++      low_res_frame_sink_id_ = frame_sink_id;
++      applied_low_res_ = low_res;
+     }
+-    low_res_frame_sink_id_ = frame_sink_id;
+-    applied_low_res_ = low_res;
+   }
+-  const int fps = boosted_ ? 0 : Decide().fps;
++  const int fps = boosted_ && !tab_override_fps_ ? 0 : Decide().fps;
+   const base::TimeDelta interval =
+       fps > 0 ? base::Hertz(fps) : base::TimeDelta();
+   if (frame_sink_id == applied_frame_sink_id_ &&
+@@ -518,14 +565,10 @@ void FrameBudgetTabHelper::Apply() {
+ }
+ 
+ void FrameBudgetTabHelper::ObserveWidget(content::RenderWidgetHost* widget) {
+-  if (input_observation_.GetSource() == widget) {
+-    return;
+-  }
+-  input_observation_.Reset();
+-  widget_observation_.Reset();
+-  if (widget) {
+-    input_observation_.Observe(widget);
+-    widget_observation_.Observe(widget);
++  // A widget stays observed until it is destroyed.
++  if (widget && !input_observations_.IsObservingSource(widget)) {
++    input_observations_.AddObservation(widget);
++    widget_observations_.AddObservation(widget);
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.h b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+index 7c53106881..121835956f 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.h
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+@@ -13,6 +13,7 @@
+ 
+ #include "base/callback_list.h"
+ #include "base/power_monitor/power_observer.h"
++#include "base/scoped_multi_source_observation.h"
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
+ #include "base/memory/weak_ptr.h"
+@@ -40,13 +41,15 @@ class TabInterface;
+ 
+ // FrameBudget: limits how often a tab's web content produces frames, while the
+ // browser UI and the monitor keep their normal refresh rate. The FPS of a tab
+-// is decided by framebudget::Decide() from, in order of priority, the tab's
+-// own override (Alt+Shift+F or chrome://framebudget), command line rules,
+-// saved site rules and the default.
++// is decided by framebudget::Decide(): the tab's own override (Alt+Shift+F,
++// the tab menu, the toolbar button or chrome://framebudget) first, then
++// command line and saved site rules, then the battery / command line / saved
++// default. Unless the tab is overridden, playing video can lift the limit,
++// and an inactive window or a tab without input lowers it.
+ //
+-// While the user scrolls, types, clicks or touches the tab, the limit is
+-// lifted and comes back shortly after the input stops (input boost, can be
+-// turned off on chrome://framebudget).
++// While the user scrolls, types, clicks or touches the tab, a limit that does
++// not come from a tab override is lifted and comes back shortly after the
++// input stops (input boost; can be turned off on chrome://framebudget).
+ class FrameBudgetTabHelper
+     : public content::WebContentsObserver,
+       public content::RenderWidgetHost::InputEventObserver,
+@@ -87,13 +90,17 @@ class FrameBudgetTabHelper
+ 
+   int id() const { return id_; }
+   std::optional<int> tab_override() const { return tab_override_fps_; }
+-  bool boosted() const { return boosted_; }
++  // Whether input lifts the limit right now; never for a tab override.
++  bool boosted() const { return boosted_ && !tab_override_fps_; }
+ 
+   // Frames the current page drew, and frames it asked for but did not get
+   // because of the limit, as last reported by viz. RequestStats() refreshes
+   // them asynchronously.
+   uint64_t drawn_frames() const { return drawn_frames_; }
+   uint64_t skipped_frames() const { return skipped_frames_; }
++  // When viz reported the counts above, so that a rate can be computed from
++  // the time they were counted rather than when a page happened to read them.
++  base::TimeTicks stats_time() const { return stats_time_; }
+   void RequestStats();
+   std::string host() const;
+ 
+@@ -135,10 +142,16 @@ class FrameBudgetTabHelper
+   void OnWindowActivationChanged(BrowserWindowInterface* window);
+   bool IsWindowActive() const;
+ 
+-  void OnStats(viz::FrameSinkId frame_sink_id,
++  void OnStats(uint64_t request,
++               viz::FrameSinkId frame_sink_id,
+                std::string host,
+                uint64_t drawn_frames,
+                uint64_t skipped_frames);
++  // Runs the stats timer only while the tab is shown.
++  void UpdateStatsTimer();
++  // Input from the user: leaves the idle state and, with `boost`, briefly
++  // lifts the limit.
++  void OnUserActivity(bool boost);
+ 
+   // Starts counting IdleTimeout() from now; OnIdle() runs when it ends.
+   void RestartIdleTimer();
+@@ -149,8 +162,10 @@ class FrameBudgetTabHelper
+   // Sends the tab's limit to viz when its frame sink or FPS has changed.
+   void Apply();
+ 
+-  // Watches input on `widget`, the main frame's widget.
++  // Watches input on `widget`, a widget of this page.
+   void ObserveWidget(content::RenderWidgetHost* widget);
++  // Runs every 2 seconds while the tab is shown.
++  void OnStatsTimer();
+ 
+   void EndBoost();
+   void ShowIndicator();
+@@ -163,6 +178,7 @@ class FrameBudgetTabHelper
+   viz::FrameSinkId applied_frame_sink_id_;
+   base::TimeDelta applied_interval_;
+   bool applied_low_res_ = false;
++  bool low_res_pending_ = false;
+   // Players with video that are playing. Kept by id because a player's
+   // has_video can change while it plays without a notification, so a stop
+   // may report a different has_video than its start did.
+@@ -171,6 +187,9 @@ class FrameBudgetTabHelper
+   uint64_t skipped_frames_ = 0;
+   // The page the counts above belong to; a new page starts again at 0.
+   viz::FrameSinkId stats_frame_sink_id_;
++  base::TimeTicks stats_time_;
++  uint64_t stats_requests_ = 0;
++  uint64_t stats_replied_ = 0;
+   base::RepeatingTimer stats_timer_;
+   viz::FrameSinkId low_res_frame_sink_id_;
+ 
+@@ -179,12 +198,15 @@ class FrameBudgetTabHelper
+   bool idle_ = false;
+   base::OneShotTimer indicator_timer_;
+   PrefChangeRegistrar pref_change_registrar_;
+-  base::ScopedObservation<content::RenderWidgetHost,
+-                          content::RenderWidgetHost::InputEventObserver>
+-      input_observation_{this};
+-  base::ScopedObservation<content::RenderWidgetHost,
+-                          content::RenderWidgetHostObserver>
+-      widget_observation_{this};
++  // Every widget of the page that gets input: the main frame and each
++  // cross-origin iframe, which has its own widget.
++  base::ScopedMultiSourceObservation<
++      content::RenderWidgetHost,
++      content::RenderWidgetHost::InputEventObserver>
++      input_observations_{this};
++  base::ScopedMultiSourceObservation<content::RenderWidgetHost,
++                                     content::RenderWidgetHostObserver>
++      widget_observations_{this};
+   base::CallbackListSubscription tab_inserted_subscription_;
+   base::CallbackListSubscription window_active_subscription_;
+   base::CallbackListSubscription window_inactive_subscription_;
+-- 
+2.53.0
+

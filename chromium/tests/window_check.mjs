@@ -91,6 +91,12 @@ async function attach(b, targetId, slot) {
     crash: () => { s('Page.crash').catch(() => {}); },
     // CDP로 마우스 이동을 보냅니다(실제 마우스는 쓰지 않습니다).
     mouseMove: () => s('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 100 + Math.random() * 50, y: 100}),
+    wheel: () => s('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 300, y: 300, deltaX: 0, deltaY: 10}),
+    // CDP로 (x, y)를 누릅니다(실제 마우스는 쓰지 않습니다).
+    click: async (x, y) => {
+      await s('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+      await s('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1});
+    },
     // 창 가운데를 눌러 키 입력을 받게 합니다. 클릭도 입력이라 잠시 기다립니다.
     focus: async () => { xdo('mousemove', String(slot * (WIDTH + 20) + WIDTH / 2), '450', 'click', '1'); await sleep(1500); },
     // sec초 동안 초당 rAF 수. key를 주면 그동안 그 키를 계속 누릅니다.
@@ -163,6 +169,13 @@ function check(name, ok, data) {
     await pa.goto(`${A}/frame.html?src=${encodeURIComponent(`${B}/raf.html`)}`);
     const fr1 = await pa.raf(3, {counts: 'childCounts'});
     check('4. 127.0.0.1(15) 탭 안의 localhost iframe도 15', near(fr1, 15), fr1);
+    // 다른 출처 iframe 안의 입력도 입력 시 해제를 일으킵니다(키 입력 시험을 하는 경우에만 해제가 켜져 있음).
+    if (keys) {
+      const clicking = (async () => { const end = Date.now() + 2000; while (Date.now() < end) { await pa.click(100, 100); await sleep(100); } })();
+      const frIn = await pa.raf(2, {counts: 'childCounts'});
+      await clicking;
+      check('21. 다른 출처 iframe 안을 눌러도 입력 시 해제(최대 ≥ 55)', Math.max(...frIn) >= 55, frIn);
+    }
     await pa.goto(`${B}/frame.html?src=${encodeURIComponent(`${A}/raf.html`)}`);
     const fr2 = await pa.raf(3, {counts: 'childCounts'});
     check('4. localhost(30) 탭 안의 127.0.0.1 iframe은 30', near(fr2, 30), fr2);
@@ -195,6 +208,8 @@ function check(name, ok, data) {
     await sleep(300);
     const ovKey = await pa.raf(2);
     check('5. 단축키 직후에도 제한이 풀리지 않음 (60 → 30)', near(ovKey, 30), ovKey);
+    const ovType = await pa.raf(2, {key: 'a'});
+    check('22. 탭 고정(30)은 키 입력에도 풀리지 않음', Math.max(...ovType) <= 31, ovType);
     }
 
     // 6. window.open 팝업은 자기 사이트 규칙을 따릅니다.
@@ -230,9 +245,11 @@ function check(name, ok, data) {
     const r0 = await pa.raf(2);
     check('8. 규칙 없음: 제한 없음(≥ 55)', median(r0) >= 55, r0);
     // 규칙 없이 계속 그리는 탭에는 추천이 뜨고, 추천 버튼으로 규칙을 만들 수 있습니다.
-    await sleep(3000);
+    // 측정은 2초마다 오고, 추천은 측정 시각 기준 3초 이상 쌓여야 뜹니다.
+    await sleep(6000);
     const rec = await ui.eval(`document.getElementById('recommend').innerText`);
-    check('15. 자동 추천: 규칙 없이 계속 그리는 127.0.0.1을 추천', rec.includes('127.0.0.1'), rec);
+    const recRate = Number((rec.match(/초당 약 (\d+)/) || [])[1]);
+    check('15. 자동 추천: 127.0.0.1을 추천하고, 60Hz 화면에서 속도가 45~70', rec.includes('127.0.0.1') && recRate >= 45 && recRate <= 70, rec);
     await ui.eval(`[...document.querySelectorAll('#recommend button')].find(b => b.textContent.startsWith('15FPS')).click()`);
     await sleep(1500);
     const r1 = await pa.raf(2);
@@ -245,6 +262,11 @@ function check(name, ok, data) {
     await sendUi('removeSiteRule', ['127.0.0.1']);
     const r3 = await pa.raf(2);
     check('8. 127.0.0.1 규칙 삭제 → 열린 탭이 기본값 30으로', near(r3, 30), r3);
+    // IP 주소에는 하위 도메인이 없으므로 "0.1" 규칙이 127.0.0.1에 걸리면 안 됩니다.
+    await sendUi('setSiteRule', ['0.1', 5]);
+    const rIp = await pa.raf(2);
+    check('26. IP 조각 규칙 "0.1"은 127.0.0.1에 걸리지 않음(기본값 30)', near(rIp, 30), rIp);
+    await sendUi('removeSiteRule', ['0.1']);
     if (keys) {
       await sendUi('setInputBoost', [false]);
       await pa.focus();
@@ -268,6 +290,42 @@ function check(name, ok, data) {
     check('14. 가져오기: 기본값 5, 주소는 정리되어 example.com=20, 저해상도 a.com 하나',
           imported.default_fps === 5 && imported.sites['example.com'] === 20 &&
           JSON.stringify(imported.low_res_sites) === '["a.com"]', imported);
+    // 형식이 틀린 값뿐인 파일은 기존 규칙을 지우지 않습니다.
+    await ui.eval(`chrome.send('importSettings', [${JSON.stringify(JSON.stringify({sites: {'x.com': '30'}}))}])`);
+    await sleep(1000);
+    const kept = JSON.parse(await exportJson());
+    check('24. 형식이 틀린 사이트 규칙만 있는 파일은 기존 규칙을 지우지 않음', kept.sites['example.com'] === 20, kept.sites);
+    // 사용자 정보·포트·대문자가 섞인 주소도 브라우저와 같은 방식으로 정리됩니다.
+    await sendUi('setSiteRule', ['https://me:pw@Example.COM:8080/x', 25]);
+    const norm = JSON.parse(await exportJson());
+    check('25. https://me:pw@Example.COM:8080/x → example.com', norm.sites['example.com'] === 25 && !('me' in norm.sites), norm.sites);
+    await sendUi('setSiteRule', ['2024', 10]);
+    const num = JSON.parse(await exportJson());
+    check('27. 숫자만 입력한 "2024"는 규칙이 되지 않음', !Object.keys(num.sites).some(h => /^[\d.]+$/.test(h)), num.sites);
+    // 추가 입력칸은 그 폼으로 보낸 요청의 결과일 때만 비웁니다.
+    await ui.eval(`document.getElementById('new-host').value = 'keep.example'`);
+    await sendUi('setSiteRule', ['example.com', 30]);
+    const typed = await ui.eval(`document.getElementById('new-host').value`);
+    check('28. 다른 행을 바꿔도 추가 입력칸의 글자는 그대로', typed === 'keep.example', typed);
+    // 추가 폼: 이상한 주소는 안내를 띄우고 입력을 남기며, 정상 주소는 입력칸을 비웁니다.
+    const submit = async (text) => {
+      await ui.eval(`document.getElementById('new-host').value = ${JSON.stringify(text)}; document.getElementById('add-site').requestSubmit()`);
+      await sleep(1200);
+      return ui.eval(`[document.getElementById('new-host').value, document.getElementById('site-rule-result').textContent]`);
+    };
+    const bad = await submit('2024');
+    const good = await submit('Good.Example');
+    check('29. 추가 폼: 이상한 주소는 안내와 함께 입력 유지, 정상 주소는 입력칸 비움',
+          bad[0] === '2024' && bad[1] !== '' && good[0] === '' && good[1] === '', {bad, good});
+    // 컨트롤은 바뀐 것이 있을 때만 다시 만듭니다. 포커스를 둔 선택 상자가 그대로 남아야 합니다.
+    // 설정 탭 자신도 기본값으로 제한되므로, 휠 입력이 입력 해제를 켜도 다시 그리지 않아야 합니다.
+    const focusing = ui.eval(`new Promise(r => { const s = document.querySelector('[data-key="default"]'); s.focus(); setTimeout(() => r(document.activeElement === s && s.isConnected), 2500); })`);
+    for (let i = 0; i < 5; i++) { await ui.wheel(); await sleep(300); }
+    const same = await focusing;
+    check('30. 포커스 둔 선택 상자가 휠 입력(입력 해제)에도 2.5초 동안 교체되지 않음', same === true, same);
+    await sendUi('setSiteRule', ['2001:db8::1', 10]);
+    const v6 = JSON.parse(await exportJson());
+    check('31. 숫자로 시작하는 IPv6 2001:db8::1 → [2001:db8::1]', v6.sites['[2001:db8::1]'] === 10, v6.sites);
     check('8. 설정 화면의 열린 탭 표에 raf 탭이 30 FPS 기본값으로 표시', state.some(t => t.includes('raf') && t.includes('30 FPS') && t.includes('기본값')), state);
   } finally {
     await b.close();
@@ -347,6 +405,20 @@ function check(name, ok, data) {
     await sleep(1500);
     const paused = await pa.raf(2);
     check('12. 영상을 멈추면 다시 15', near(paused, 15), paused);
+  } finally {
+    await b.close();
+  }
+}
+
+// ---- 5-2회차: 영상 재생 중 해제를 끈 상태 ----
+{
+  const b = await launch(['--framebudget-sites=127.0.0.1=15']);
+  try {
+    const first = (await b.send('Target.getTargets')).targetInfos.find(t => t.type === 'page');
+    const pa = await attach(b, first.targetId, 0);
+    await pa.goto(`${A}/video.html`);
+    const playing = await pa.raf(3);
+    check('23. 해제 옵션이 꺼져 있으면 영상이 재생돼도 15 상한 유지', near(playing, 15), playing);
   } finally {
     await b.close();
   }

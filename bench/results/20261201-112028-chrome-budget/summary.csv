@@ -1,0 +1,5 @@
+﻿scene,condition,n,fps,pkg_w,cores_w,gfx_w,cpu_pct,gpu3d_pct,gpu3d_other_pct,dgpu_w,total_w,total_vs_none_pct,pkg_vs_none_pct,extra_w
+static,none,3,0,27.186,0.834,,7.019,,,8.602,35.788,0.0,0.0,0.0
+css,none,3,35.7,40.33,5.591,,16.052,,,13.468,53.798,0.0,0.0,13.144
+canvas,none,3,90.92,45.209,7.125,,13.952,,,14.488,59.485,0.0,0.0,18.023
+webgl,none,3,99.89,20.199,0.59,,3.564,,,12.461,32.824,0.0,0.0,-6.987

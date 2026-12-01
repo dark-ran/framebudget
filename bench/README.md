@@ -52,6 +52,8 @@ python3 bench/bench.py --browser chrome --exe out/Default/chrome --method js --c
 - Linux에서 RAPL 카운터는 root만 읽을 수 있습니다. 한 번 `sudo chmod a+r /sys/class/powercap/intel-rapl:*/energy_uj`를 실행합니다. 재부팅하면 다시 막힙니다.
 - 반복마다 조건 순서를 돌려 순서 효과를 줄이고, 결과는 중앙값으로 냅니다.
 - 측정 전 배경 부하를 재서 크면 경고합니다. 측정 중에는 PC를 쓰지 않습니다.
+- Chromium 계열은 새 프로필의 시작 작업이 측정에 섞이지 않게 `--disable-background-networking --disable-component-update`로 띄웁니다.
+- `--maximized`는 전체 화면 대신 최대화한 일반 창으로 띄웁니다. GNOME(Wayland)은 전체 화면 창이 매 주사마다 그리지 않으면 gnome-shell이 CPU를 크게 써서 제한의 효과를 가립니다. 모니터를 켜고 잴 때는 이 옵션을 씁니다.
 
 결과는 `bench/results/<시각>-<브라우저>-<방식>/`에 저장됩니다. `runs.csv`는 실행별 원본, `summary.csv`는 조건별 중앙값, `meta.json`은 버전·설정·배경 상태입니다.
 
@@ -63,6 +65,10 @@ python3 bench/bench.py --browser chrome --exe out/Default/chrome --method js --c
 |---|---|
 | `20261117-143526-chrome-budget` | FrameBudget 빌드, `none`·`budget30`·`budget15` (데스크톱) |
 | `20261117-151229-chrome-js` | FrameBudget 빌드, `none`·`js15` (데스크톱) |
+| `20261201-114152-chrome-budget` | 0029 빌드, 최대화 창, `none`·`budget30`·`budget15` (모니터 켜짐) |
+| `20261201-121853-chrome-budget` | 0029 빌드, 최대화 창, 저해상도(`--framebudget-low-res=127.0.0.1`), `none`만 |
+| `20261201-094923`, `-102624` | 시작 작업 잡음이 섞인 측정(전체 화면). 참고용 |
+| `20261201-104326` | 시작 작업을 끈 전체 화면 측정. GNOME 전체 화면 현상으로 WebGL 제한이 오히려 CPU 전력을 늘림 |
 | `20261028-*`, `20261030-*` | Firefox 사전 실험 |
 
 데스크톱 측정 환경: AMD Ryzen (Granite Ridge), NVIDIA GeForce RTX 5060 Ti, 1920×1080 100Hz, Ubuntu (Wayland), 창 모드(kiosk). 측정 중 모니터 전원은 꺼져 있었지만, HDMI 연결과 화면 출력은 켜진 상태였습니다. 제한 없음 WebGL 장면이 99.99FPS로 그려졌습니다.

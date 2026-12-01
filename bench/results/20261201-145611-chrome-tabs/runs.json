@@ -1,0 +1,146 @@
+[
+ {
+  "rep": 0,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "none",
+  "pkg_w": 44.86,
+  "dgpu_w": 20.01,
+  "gpu_mhz": 1717,
+  "pstate": "P5",
+  "chrome_cpu_pct": 232.5,
+  "fps": [
+   33.7,
+   33.3,
+   33.8,
+   33.3
+  ]
+ },
+ {
+  "rep": 0,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "all15",
+  "pkg_w": 34.53,
+  "dgpu_w": 15.83,
+  "gpu_mhz": 1395,
+  "pstate": "P5",
+  "chrome_cpu_pct": 102.6,
+  "fps": [
+   14.2,
+   14.3,
+   14.3,
+   14.2
+  ]
+ },
+ {
+  "rep": 0,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "mixed",
+  "pkg_w": 36.89,
+  "dgpu_w": 19.02,
+  "gpu_mhz": 1357,
+  "pstate": "P5",
+  "chrome_cpu_pct": 120.9,
+  "fps": [
+   14.3,
+   14.2,
+   14.3,
+   99.8
+  ]
+ },
+ {
+  "rep": 1,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "all15",
+  "pkg_w": 33.77,
+  "dgpu_w": 15.2,
+  "gpu_mhz": 1230,
+  "pstate": "P5",
+  "chrome_cpu_pct": 99.9,
+  "fps": [
+   14.3,
+   14.3,
+   14.3,
+   14.2
+  ]
+ },
+ {
+  "rep": 1,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "mixed",
+  "pkg_w": 36.91,
+  "dgpu_w": 20.61,
+  "gpu_mhz": 1657,
+  "pstate": "P5",
+  "chrome_cpu_pct": 121.6,
+  "fps": [
+   14.2,
+   14.3,
+   14.2,
+   100
+  ]
+ },
+ {
+  "rep": 1,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "none",
+  "pkg_w": 46.02,
+  "dgpu_w": 19.56,
+  "gpu_mhz": 1717,
+  "pstate": "P3",
+  "chrome_cpu_pct": 238.1,
+  "fps": [
+   35.2,
+   35,
+   35.5,
+   35.7
+  ]
+ },
+ {
+  "rep": 2,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "mixed",
+  "pkg_w": 37.41,
+  "dgpu_w": 19.92,
+  "gpu_mhz": 1605,
+  "pstate": "P5",
+  "chrome_cpu_pct": 121.3,
+  "fps": [
+   14.3,
+   14.3,
+   14.3,
+   100
+  ]
+ },
+ {
+  "rep": 2,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "none",
+  "pkg_w": 46.2,
+  "dgpu_w": 19.38,
+  "gpu_mhz": 1687,
+  "pstate": "P5",
+  "chrome_cpu_pct": 239.9,
+  "fps": [
+   33.2,
+   33.3,
+   33.3,
+   33.3
+  ]
+ },
+ {
+  "rep": 2,
+  "scene": "창 4개 (css, canvas, webgl, localhost webgl)",
+  "condition": "all15",
+  "pkg_w": 35.8,
+  "dgpu_w": 18.69,
+  "gpu_mhz": 1350,
+  "pstate": "P5",
+  "chrome_cpu_pct": 101,
+  "fps": [
+   14.2,
+   14.3,
+   14.3,
+   14.3
+  ]
+ }
+]

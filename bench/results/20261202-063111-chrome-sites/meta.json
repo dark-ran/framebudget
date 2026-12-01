@@ -1,0 +1,26 @@
+{
+ "exe": "/home/hyunseo/바탕화면/project/framebudget-chromium/chromium-build/src/out/Default/chrome",
+ "scenario": "sites",
+ "reps": 3,
+ "warmup": 20,
+ "duration": 30,
+ "scenes": {
+  "earth.nullschool.net (바람 지도, Canvas)": [
+   "https://earth.nullschool.net/"
+  ],
+  "threejs.org 예제 (WebGL 애니메이션)": [
+   "https://threejs.org/examples/webgl_animation_keyframes.html"
+  ],
+  "www.naver.com (포털 첫 화면)": [
+   "https://www.naver.com/"
+  ]
+ },
+ "conditions": {
+  "none": [],
+  "fps15": [
+   "--framebudget-default-fps=15"
+  ]
+ },
+ "version": "Chromium 156.0.8078.48",
+ "date": "2026-12-01T21:31:11.752Z"
+}

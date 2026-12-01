@@ -1,0 +1,26 @@
+{
+ "exe": "/home/hyunseo/바탕화면/project/framebudget-chromium/chromium-build/src/out/Default/chrome",
+ "scenario": "tabs",
+ "reps": 3,
+ "warmup": 20,
+ "duration": 30,
+ "scenes": {
+  "창 4개 (css, canvas, webgl, localhost webgl)": [
+   "http://127.0.0.1:42957/index.html?scene=css&hud=0",
+   "http://127.0.0.1:42957/index.html?scene=canvas&hud=0",
+   "http://127.0.0.1:42957/index.html?scene=webgl&hud=0",
+   "http://localhost:42957/index.html?scene=webgl&hud=0"
+  ]
+ },
+ "conditions": {
+  "none": [],
+  "all15": [
+   "--framebudget-default-fps=15"
+  ],
+  "mixed": [
+   "--framebudget-sites=127.0.0.1=15"
+  ]
+ },
+ "version": "Chromium 156.0.8078.48",
+ "date": "2026-12-01T21:43:45.992Z"
+}

@@ -76,6 +76,9 @@ node bench/realworld.mjs out/Default/chrome tabs    # 약 10분
 | `20261201-121853-chrome-budget` | 0029 빌드, 최대화 창, 저해상도(`--framebudget-low-res=127.0.0.1`), `none`만 |
 | `20261201-094923`, `-102624` | 시작 작업 잡음이 섞인 측정(전체 화면). 참고용 |
 | `20261201-104326` | 시작 작업을 끈 전체 화면 측정. GNOME 전체 화면 현상으로 WebGL 제한이 오히려 CPU 전력을 늘림 |
+| `20261202-051150-chrome-budget` | 0031 빌드(개발용 실험 설정 끔), 최대화 창, `none`·`budget30`·`budget15` — README의 현재 기준값 |
+| `20261202-063111-chrome-sites` | `realworld.mjs sites` 3회(실험 설정 끔) |
+| `20261202-064345-chrome-tabs` | `realworld.mjs tabs` 3회(실험 설정 끔) |
 | `20261201-144526-chrome-sites` | `realworld.mjs sites` 3회. FPS 열은 측정 오류로 0 |
 | `20261201-150123-chrome-sites` | FPS 측정을 고친 뒤 1회(짧은 구간). FPS만 참고 |
 | `20261201-145611-chrome-tabs` | `realworld.mjs tabs` 3회 |

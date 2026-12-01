@@ -1,0 +1,489 @@
+From 07b304e56a1747e9e3db82310ce3050ee949e4d5 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 16:12:31 +0900
+Subject: [PATCH] =?UTF-8?q?feat:=20=EB=B3=B4=EA=B3=A0=20=EC=9E=88=EB=8A=94?=
+ =?UTF-8?q?=20=EC=B0=BD=EC=9D=B4=20=EB=8B=A4=EB=A5=B8=20=EC=B0=BD=20?=
+ =?UTF-8?q?=EB=95=8C=EB=AC=B8=EC=97=90=20=EB=8A=90=EB=A0=A4=EC=A7=80?=
+ =?UTF-8?q?=EB=A9=B4=20=EB=82=98=EB=A8=B8=EC=A7=80=20=ED=83=AD=EC=9D=84=20?=
+ =?UTF-8?q?=EB=82=AE=EC=B6=94=EB=8A=94=20=EC=84=A4=EC=A0=95=20=EC=B6=94?=
+ =?UTF-8?q?=EA=B0=80?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Chromium은 모든 창의 그리기 명령을 GPU 프로세스의 메인 스레드 하나에서
+실행한다. 흐린 그림자를 매 프레임 다시 칠하는 CSS나 원 수천 개를 그리는
+Canvas 창은 혼자서도 이 스레드를 거의 채우고, 같이 뜨면 가벼운 창까지
+밀린다(100Hz 화면에서 100FPS로 그리던 창이 30FPS로).
+
+- 활성 창의 보이는 탭이 초당 20프레임 이상 그리면서 그릴 수 있는 속도
+  (화면 주사율, 자기 상한이 더 낮으면 그 값)의 85%보다 느리면 우선권을
+  받고, 그동안 다른 탭은 설정한 FPS 이하로 낮춘다(낮추기만 함).
+- 우선권을 받은 뒤 통계 2회(4초) 안에 15% 이상 빨라지지 않으면, 자기
+  일이 무거워 느린 탭으로 보고 돌려주고 1분 동안 다시 받지 않는다.
+- 다른 탭이 우선권을 빼앗지 않는다. 창 비활성, 탭 숨김, 초당 10프레임
+  미만, 설정 끔, 탭 닫힘이면 끝난다.
+- 기본값은 꺼짐. 설정 화면 "보고 있는 창이 다른 창 때문에 느려지면 나머지
+  탭", 실행 옵션 --framebudget-focus-priority-fps=15, 내보내기·가져오기 포함.
+---
+ chrome/browser/ui/framebudget/BUILD.gn        |   1 +
+ .../ui/framebudget/framebudget_policy.cc      |  19 +++-
+ .../ui/framebudget/framebudget_policy.h       |  17 ++-
+ .../ui/framebudget/framebudget_tab_helper.cc  | 106 +++++++++++++++++-
+ .../ui/framebudget/framebudget_tab_helper.h   |   9 ++
+ .../browser/ui/framebudget/framebudget_ui.cc  |  19 +++-
+ 6 files changed, 164 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/ui/framebudget/BUILD.gn b/chrome/browser/ui/framebudget/BUILD.gn
+index 0a3e998015..2e0d21ff47 100644
+--- a/chrome/browser/ui/framebudget/BUILD.gn
++++ b/chrome/browser/ui/framebudget/BUILD.gn
+@@ -41,6 +41,7 @@ source_set("framebudget") {
+     "//components/tabs:public",
+     "//components/user_prefs",
+     "//third_party/blink/public/common:headers",
++    "//ui/display",
+     "//ui/events:events_base",
+     "//ui/menus",
+     "//url",
+diff --git a/chrome/browser/ui/framebudget/framebudget_policy.cc b/chrome/browser/ui/framebudget/framebudget_policy.cc
+index c4ae022129..006d4b8d21 100644
+--- a/chrome/browser/ui/framebudget/framebudget_policy.cc
++++ b/chrome/browser/ui/framebudget/framebudget_policy.cc
+@@ -32,6 +32,7 @@ constexpr char kInactiveWindowFpsSwitch[] = "framebudget-inactive-window-fps";
+ constexpr char kBatteryDefaultFpsSwitch[] = "framebudget-battery-default-fps";
+ constexpr char kAssumeBatterySwitch[] = "framebudget-assume-battery";
+ constexpr char kLiftDuringVideoSwitch[] = "framebudget-lift-during-video";
++constexpr char kFocusPriorityFpsSwitch[] = "framebudget-focus-priority-fps";
+ constexpr char kKeepWhileCapturedSwitch[] =
+     "framebudget-keep-limit-while-captured";
+ constexpr char kIdleFpsSwitch[] = "framebudget-idle-fps";
+@@ -108,6 +109,10 @@ CommandLineConfig::CommandLineConfig() {
+   assume_battery = command_line.HasSwitch(kAssumeBatterySwitch);
+   lift_during_video = command_line.HasSwitch(kLiftDuringVideoSwitch);
+   keep_while_captured = command_line.HasSwitch(kKeepWhileCapturedSwitch);
++  if (command_line.HasSwitch(kFocusPriorityFpsSwitch)) {
++    focus_priority_fps =
++        ParseFps(command_line.GetSwitchValueASCII(kFocusPriorityFpsSwitch));
++  }
+   if (command_line.HasSwitch(kIdleFpsSwitch)) {
+     idle_fps = ParseFps(command_line.GetSwitchValueASCII(kIdleFpsSwitch));
+   }
+@@ -128,6 +133,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterListPref(kLowResSitesPref);
+   registry->RegisterBooleanPref(kLiftDuringVideoPref, false);
+   registry->RegisterBooleanPref(kKeepWhileCapturedPref, false);
++  registry->RegisterIntegerPref(kFocusPriorityFpsPref, 0);
+   registry->RegisterIntegerPref(kIdleFpsPref, 0);
+   registry->RegisterIntegerPref(kInactiveWindowFpsPref, 0);
+   registry->RegisterIntegerPref(kBatteryDefaultFpsPref, 0);
+@@ -210,7 +216,8 @@ Decision Decide(const PrefService& prefs,
+                 std::optional<int> tab_override,
+                 bool window_active,
+                 bool video_playing,
+-                bool idle) {
++                bool idle,
++                bool deprioritized) {
+   Decision decision = DecideIgnoringWindow(prefs, host, tab_override);
+   if (decision.source == Source::kTabOverride) {
+     return decision;
+@@ -236,6 +243,9 @@ Decision Decide(const PrefService& prefs,
+               ClampFps(prefs.GetInteger(kIdleFpsPref))),
+           Source::kIdle);
+   }
++  if (deprioritized) {
++    lower(FocusPriorityFps(prefs), Source::kFocusPriority);
++  }
+   return decision;
+ }
+ 
+@@ -261,6 +271,11 @@ bool InputBoostAllowed(const PrefService& prefs, std::string_view host) {
+   return true;
+ }
+ 
++int FocusPriorityFps(const PrefService& prefs) {
++  return GetCommandLineConfig().focus_priority_fps.value_or(
++      ClampFps(prefs.GetInteger(kFocusPriorityFpsPref)));
++}
++
+ bool KeepWhileCaptured(const PrefService& prefs) {
+   return GetCommandLineConfig().keep_while_captured ||
+          prefs.GetBoolean(kKeepWhileCapturedPref);
+@@ -300,6 +315,8 @@ std::string_view SourceId(Source source) {
+       return "video-playing";
+     case Source::kIdle:
+       return "idle";
++    case Source::kFocusPriority:
++      return "focus-priority";
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/framebudget/framebudget_policy.h b/chrome/browser/ui/framebudget/framebudget_policy.h
+index cdbdac4f0e..ad705e0be1 100644
+--- a/chrome/browser/ui/framebudget/framebudget_policy.h
++++ b/chrome/browser/ui/framebudget/framebudget_policy.h
+@@ -46,6 +46,9 @@ inline constexpr char kNoInputBoostSitesPref[] =
+ inline constexpr char kLowResSitesPref[] = "framebudget.low_res_sites";
+ // Whether a tab playing video runs without a limit.
+ inline constexpr char kLiftDuringVideoPref[] = "framebudget.lift_during_video";
++// FPS for the other tabs while the tab in the active window is held back by
++// them (see FrameBudgetTabHelper); 0 turns this off.
++inline constexpr char kFocusPriorityFpsPref[] = "framebudget.focus_priority_fps";
+ // Whether the limit stays applied while the tab is captured or shared.
+ inline constexpr char kKeepWhileCapturedPref[] =
+     "framebudget.keep_limit_while_captured";
+@@ -62,6 +65,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
+ //   --framebudget-low-res=game.example,play.example
+ //   --framebudget-lift-during-video
+ //   --framebudget-keep-limit-while-captured
++//   --framebudget-focus-priority-fps=30
+ //   --framebudget-idle-fps=15
+ //   --framebudget-idle-seconds=30  (how long without input counts as idle)
+ //   --framebudget-inactive-window-fps=10
+@@ -86,6 +90,7 @@ struct CommandLineConfig {
+   bool assume_battery = false;
+   bool lift_during_video = false;
+   bool keep_while_captured = false;
++  std::optional<int> focus_priority_fps;
+   std::optional<int> idle_fps;
+   std::optional<int> idle_seconds;
+ };
+@@ -105,6 +110,9 @@ enum class Source {
+   kVideoPlaying,
+   // Lowers the rate like kInactiveWindow while the tab has had no input.
+   kIdle,
++  // Lowers the rate like kInactiveWindow while the tab in the active window
++  // animates but is held back by the other tabs.
++  kFocusPriority,
+ };
+ 
+ struct Decision {
+@@ -116,13 +124,15 @@ struct Decision {
+ 
+ // Decides the FPS for a tab showing `host`. `tab_override` is the tab's own
+ // override, if any. `window_active` is whether the tab's window is active, and
+-// `video_playing` whether the tab is playing video.
++// `video_playing` whether the tab is playing video. `deprioritized` is whether
++// another tab has priority (kFocusPriority).
+ Decision Decide(const PrefService& prefs,
+                 std::string_view host,
+                 std::optional<int> tab_override,
+                 bool window_active = true,
+                 bool video_playing = false,
+-                bool idle = false);
++                bool idle = false,
++                bool deprioritized = false);
+ 
+ // How long a tab must go without input before kIdlePref applies.
+ base::TimeDelta IdleTimeout();
+@@ -139,6 +149,9 @@ bool InputBoostAllowed(const PrefService& prefs, std::string_view host);
+ // Whether a tab showing `host` renders at kLowResScale.
+ bool LowResEnabled(const PrefService& prefs, std::string_view host);
+ 
++// FPS for the other tabs while one has priority; 0 when turned off.
++int FocusPriorityFps(const PrefService& prefs);
++
+ // Whether the limit stays applied while a tab is captured or shared. By
+ // default capture lifts it, like Chromium's own throttling.
+ bool KeepWhileCaptured(const PrefService& prefs);
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+index 000ca28788..0c1615dd7d 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+@@ -29,6 +29,8 @@
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/input/web_keyboard_event.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
+ #include "url/gurl.h"
+ 
+ namespace {
+@@ -52,6 +54,28 @@ int NextId() {
+   return ++next_id;
+ }
+ 
++// Focus priority: the tab in the active window that animates but is held back
++// by the other tabs. The GPU process runs the drawing of every window on one
++// thread, so heavy tabs elsewhere can slow it down; while it has priority the
++// other tabs are lowered (framebudget::kFocusPriorityFpsPref).
++FrameBudgetTabHelper*& PriorityTab() {
++  static FrameBudgetTabHelper* tab = nullptr;
++  return tab;
++}
++// A tab drawing at least this rate is animating.
++constexpr double kAnimatingFps = 20;
++// Below this share of the rate it may draw at, a tab is held back.
++constexpr double kHeldBackShare = 0.85;
++// Priority ends when the tab draws less than this.
++constexpr double kStoppedFps = 10;
++// Priority that does not speed the tab up by this much within
++// kPriorityTrialReports stats reports is given up: the tab is slow because of
++// its own work, not because of the other tabs.
++constexpr double kPriorityGain = 1.15;
++constexpr int kPriorityTrialReports = 2;
++// How long a tab that priority did not help waits before it may try again.
++constexpr base::TimeDelta kPriorityRetryDelay = base::Seconds(60);
++
+ // Input that means the user is actively working with the page: scrolling,
+ // typing, clicking, dragging or touching. Plain mouse moves are not counted,
+ // so that a resting cursor does not keep the limit lifted.
+@@ -117,6 +141,8 @@ std::string DescribeSource(const framebudget::Decision& decision) {
+       return "영상 재생 중";
+     case framebudget::Source::kIdle:
+       return "입력 없음";
++    case framebudget::Source::kFocusPriority:
++      return "보고 있는 창 우선";
+     case framebudget::Source::kCommandLineDefault:
+       return "실행 옵션 기본값";
+     case framebudget::Source::kSavedDefault:
+@@ -140,7 +166,8 @@ FrameBudgetTabHelper::FrameBudgetTabHelper(content::WebContents* web_contents)
+         framebudget::kInactiveWindowFpsPref, framebudget::kLowResSitesPref,
+         framebudget::kLiftDuringVideoPref, framebudget::kIdleFpsPref,
+         framebudget::kBatteryDefaultFpsPref,
+-        framebudget::kKeepWhileCapturedPref}) {
++        framebudget::kKeepWhileCapturedPref,
++        framebudget::kFocusPriorityFpsPref}) {
+     pref_change_registrar_.Add(
+         pref, base::BindRepeating(&FrameBudgetTabHelper::Apply,
+                                   base::Unretained(this)));
+@@ -149,6 +176,9 @@ FrameBudgetTabHelper::FrameBudgetTabHelper(content::WebContents* web_contents)
+ }
+ 
+ FrameBudgetTabHelper::~FrameBudgetTabHelper() {
++  if (PriorityTab() == this) {
++    PriorityTab() = nullptr;
++  }
+   std::erase(Registry(), this);
+   base::PowerMonitor::GetInstance()->RemovePowerStateObserver(this);
+ }
+@@ -217,7 +247,65 @@ void FrameBudgetTabHelper::SaveAsSiteRule() {
+ 
+ framebudget::Decision FrameBudgetTabHelper::Decide() const {
+   return framebudget::Decide(*prefs(), host(), tab_override_fps_,
+-                             IsWindowActive(), !playing_videos_.empty(), idle_);
++                             IsWindowActive(), !playing_videos_.empty(), idle_,
++                             PriorityTab() && PriorityTab() != this);
++}
++
++// static
++void FrameBudgetTabHelper::SetPriorityTab(FrameBudgetTabHelper* tab) {
++  if (PriorityTab() == tab) {
++    return;
++  }
++  PriorityTab() = tab;
++  VLOG(1) << "FrameBudget: focus priority "
++          << (tab ? tab->host() : std::string("ended"));
++  for (FrameBudgetTabHelper* helper : Registry()) {
++    // A helper whose WebContents is being destroyed must not Apply().
++    if (helper->web_contents()) {
++      helper->Apply();
++    }
++  }
++}
++
++void FrameBudgetTabHelper::UpdatePriority(double fps) {
++  const bool shown = IsWindowActive() &&
++                     web_contents()->GetVisibility() ==
++                         content::Visibility::VISIBLE;
++  if (PriorityTab() == this) {
++    if (!shown || fps < kStoppedFps ||
++        framebudget::FocusPriorityFps(*prefs()) == 0) {
++      SetPriorityTab(nullptr);
++    } else if (priority_reports_ < kPriorityTrialReports &&
++               ++priority_reports_ == kPriorityTrialReports &&
++               fps < priority_start_fps_ * kPriorityGain) {
++      VLOG(1) << "FrameBudget: focus priority did not help " << host() << " ("
++              << priority_start_fps_ << " -> " << fps << " FPS)";
++      priority_retry_after_ = base::TimeTicks::Now() + kPriorityRetryDelay;
++      SetPriorityTab(nullptr);
++    }
++    return;
++  }
++  // Another tab keeps priority until it gives it up.
++  if (PriorityTab() || !shown || fps < kAnimatingFps ||
++      base::TimeTicks::Now() < priority_retry_after_ ||
++      framebudget::FocusPriorityFps(*prefs()) == 0) {
++    return;
++  }
++  // The rate it may draw at: the display's, or its own limit if lower.
++  double target = display::Screen::Get()
++                      ->GetDisplayNearestView(web_contents()->GetNativeView())
++                      .display_frequency();
++  if (target <= 0) {
++    target = 60;
++  }
++  if (applied_interval_.is_positive()) {
++    target = std::min(target, 1 / applied_interval_.InSecondsF());
++  }
++  if (fps < target * kHeldBackShare) {
++    priority_start_fps_ = fps;
++    priority_reports_ = 0;
++    SetPriorityTab(this);
++  }
+ }
+ 
+ std::string FrameBudgetTabHelper::host() const {
+@@ -279,6 +367,9 @@ void FrameBudgetTabHelper::WebContentsDestroyed() {
+   input_observations_.RemoveAllObservations();
+   widget_observations_.RemoveAllObservations();
+   pref_change_registrar_.RemoveAll();
++  if (PriorityTab() == this) {
++    SetPriorityTab(nullptr);
++  }
+   content::SetFrameBudgetForFrameSink(applied_frame_sink_id_,
+                                       base::TimeDelta(), false);
+   applied_frame_sink_id_ = viz::FrameSinkId();
+@@ -405,6 +496,7 @@ void FrameBudgetTabHelper::OnStats(uint64_t request,
+     return;
+   }
+   stats_replied_ = request;
++  const base::TimeTicks previous_time = stats_time_;
+   stats_time_ = base::TimeTicks::Now();
+   // A different frame sink (a new page, or one restored from the back/forward
+   // cache with counts already added), or a total that went down because a
+@@ -420,8 +512,13 @@ void FrameBudgetTabHelper::OnStats(uint64_t request,
+     site.drawn += drawn_frames - drawn_frames_;
+     site.skipped += skipped_frames - skipped_frames_;
+   }
++  const uint64_t previous_drawn = drawn_frames_;
+   drawn_frames_ = drawn_frames;
+   skipped_frames_ = skipped_frames;
++  if (!rebase && !previous_time.is_null() && stats_time_ > previous_time) {
++    UpdatePriority((drawn_frames - previous_drawn) /
++                   (stats_time_ - previous_time).InSecondsF());
++  }
+ }
+ 
+ void FrameBudgetTabHelper::OnBatteryPowerStatusChange(
+@@ -467,12 +564,17 @@ void FrameBudgetTabHelper::OnWindowActivationChanged(
+     BrowserWindowInterface* window) {
+   if (window->IsActive()) {
+     ResetIdle();
++  } else if (PriorityTab() == this) {
++    SetPriorityTab(nullptr);
+   }
+   Apply();
+ }
+ 
+ void FrameBudgetTabHelper::OnVisibilityChanged(content::Visibility visibility) {
+   UpdateStatsTimer();
++  if (visibility != content::Visibility::VISIBLE && PriorityTab() == this) {
++    SetPriorityTab(nullptr);
++  }
+   // Coming back to a tab (e.g. Ctrl+Tab) is user activity even though the key
+   // press itself goes to the browser, not the page.
+   if (visibility == content::Visibility::VISIBLE) {
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.h b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+index faeab485b4..8d6a1a2982 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.h
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+@@ -141,6 +141,10 @@ class FrameBudgetTabHelper
+   void OnTabInserted(tabs::TabInterface* tab);
+   void OnWindowActivationChanged(BrowserWindowInterface* window);
+   bool IsWindowActive() const;
++  // Gives `tab` (or no tab) focus priority and reapplies every tab.
++  static void SetPriorityTab(FrameBudgetTabHelper* tab);
++  // Takes or gives up focus priority from the rate the tab just drew at.
++  void UpdatePriority(double fps);
+ 
+   void OnStats(uint64_t request,
+                viz::FrameSinkId frame_sink_id,
+@@ -197,6 +201,11 @@ class FrameBudgetTabHelper
+   base::OneShotTimer boost_timer_;
+   base::OneShotTimer idle_timer_;
+   bool idle_ = false;
++  // Focus priority trial: the rate when this tab took priority, the stats
++  // reports since, and when it may try again after priority did not help.
++  double priority_start_fps_ = 0;
++  int priority_reports_ = 0;
++  base::TimeTicks priority_retry_after_;
+   base::OneShotTimer indicator_timer_;
+   PrefChangeRegistrar pref_change_registrar_;
+   // Every widget of the page that gets input: the main frame and each
+diff --git a/chrome/browser/ui/framebudget/framebudget_ui.cc b/chrome/browser/ui/framebudget/framebudget_ui.cc
+index 1a261b6877..9efe11839b 100644
+--- a/chrome/browser/ui/framebudget/framebudget_ui.cc
++++ b/chrome/browser/ui/framebudget/framebudget_ui.cc
+@@ -59,6 +59,7 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
+   <label>규칙이 없는 사이트 <span id="default"></span></label>
+   <p class="note" id="default-note"></p>
+   <label>포커스 없는 창 <span id="inactive"></span></label>
++  <label>보고 있는 창이 다른 창 때문에 느려지면 나머지 탭 <span id="focus"></span></label>
+   <label>배터리 사용 중 규칙이 없는 사이트 <span id="battery"></span></label>
+   <label><span id="idle-label">30초 동안 입력이 없는 탭</span> <span id="idle"></span></label>
+   <p class="note" id="power-note"></p>
+@@ -149,6 +150,7 @@ const SOURCE = {
+   'cmdline-default': '실행 옵션 기본값',
+   'battery-default': '배터리 사용 중 기본값',
+   'inactive-window': '비활성 창',
++  'focus-priority': '보고 있는 창 우선',
+   'video-playing': '영상 재생 중',
+   'idle': '입력 없음',
+   'default': '기본값',
+@@ -238,11 +240,12 @@ function renderControls(state) {
+     return select;
+   };
+   $('inactive').replaceChildren(offSelect('inactiveWindowFps', 'setInactiveWindowFps'));
++  $('focus').replaceChildren(offSelect('focusPriorityFps', 'setFocusPriorityFps'));
+   $('battery').replaceChildren(offSelect('batteryDefaultFps', 'setBatteryDefaultFps'));
+   $('idle').replaceChildren(offSelect('idleFps', 'setIdleFps'));
+   $('idle-label').textContent = `${state.idleSeconds}초 동안 입력이 없는 탭`;
+   $('power-note').textContent = state.onBattery ? '지금 배터리로 동작 중입니다.' : '';
+-  const names = {inactiveWindowFps: '포커스 없는 창', batteryDefaultFps: '배터리 사용 중',
++  const names = {inactiveWindowFps: '포커스 없는 창', focusPriorityFps: '보고 있는 창 우선', batteryDefaultFps: '배터리 사용 중',
+                  idleFps: '입력 없는 탭', liftDuringVideo: '영상 재생 중 해제'};
+   const fixed = Object.keys(cl).map((key) => names[key]);
+   $('option-notes').replaceChildren(...(fixed.length ?
+@@ -522,6 +525,8 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+              &FrameBudgetHandler::HandleSetKeepWhileCaptured);
+     Register("setInactiveWindowFps",
+              &FrameBudgetHandler::HandleSetInactiveWindowFps);
++    Register("setFocusPriorityFps",
++             &FrameBudgetHandler::HandleSetFocusPriorityFps);
+     Register("setBatteryDefaultFps",
+              &FrameBudgetHandler::HandleSetBatteryDefaultFps);
+     Register("setIdleFps", &FrameBudgetHandler::HandleSetIdleFps);
+@@ -580,6 +585,10 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     SetFpsPref(framebudget::kInactiveWindowFpsPref, args);
+   }
+ 
++  void HandleSetFocusPriorityFps(const base::ListValue& args) {
++    SetFpsPref(framebudget::kFocusPriorityFpsPref, args);
++  }
++
+   void HandleSetBatteryDefaultFps(const base::ListValue& args) {
+     SetFpsPref(framebudget::kBatteryDefaultFpsPref, args);
+   }
+@@ -838,7 +847,8 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+ 
+   static constexpr const char* kIntPrefs[] = {
+       framebudget::kDefaultFpsPref, framebudget::kInactiveWindowFpsPref,
+-      framebudget::kBatteryDefaultFpsPref, framebudget::kIdleFpsPref};
++      framebudget::kBatteryDefaultFpsPref, framebudget::kIdleFpsPref,
++      framebudget::kFocusPriorityFpsPref};
+   static constexpr const char* kBoolPrefs[] = {
+       framebudget::kInputBoostPref, framebudget::kLiftDuringVideoPref,
+       framebudget::kKeepWhileCapturedPref};
+@@ -862,6 +872,8 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+               prefs()->GetBoolean(framebudget::kInputBoostPref));
+     state.Set("inactiveWindowFps",
+               prefs()->GetInteger(framebudget::kInactiveWindowFpsPref));
++    state.Set("focusPriorityFps",
++              prefs()->GetInteger(framebudget::kFocusPriorityFpsPref));
+     state.Set("batteryDefaultFps",
+               prefs()->GetInteger(framebudget::kBatteryDefaultFpsPref));
+     state.Set("onBattery", framebudget::OnBattery());
+@@ -875,6 +887,9 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     if (command_line.inactive_window_fps) {
+       overrides.Set("inactiveWindowFps", *command_line.inactive_window_fps);
+     }
++    if (command_line.focus_priority_fps) {
++      overrides.Set("focusPriorityFps", *command_line.focus_priority_fps);
++    }
+     if (command_line.battery_default_fps) {
+       overrides.Set("batteryDefaultFps", *command_line.battery_default_fps);
+     }
+-- 
+2.53.0
+

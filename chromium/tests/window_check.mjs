@@ -26,6 +26,8 @@ const ts = () => ((Date.now() - t0) / 1000).toFixed(1);
 // 127.0.0.1과 localhost를 서로 다른 사이트로 쓰기 위해 IPv4·IPv6 모두에서 받습니다.
 const server = createServer((req, res) => {
   const name = req.url.slice(1).split('?')[0];
+  // heavy.html은 전력 측정용 장면(bench/index.html)입니다.
+  if (name === 'heavy.html') { res.writeHead(200, {'content-type': 'text/html'}).end(readFileSync(join(here, '../../bench/index.html'))); return; }
   if (!['raf.html', 'css.html', 'frame.html', 'video.html', 'test.webm'].includes(name)) { res.writeHead(404).end(); return; }
   res.writeHead(200, {'content-type': name.endsWith('.webm') ? 'video/webm' : 'text/html'}).end(readFileSync(join(here, name)));
 }).listen(0, '::');
@@ -482,6 +484,35 @@ function check(name, ok, data) {
           {before, after, raf: r});
   } finally {
     await b.close();
+  }
+}
+
+// ---- 보고 있는 창 우선 ----
+// 무거운 창(Canvas, CSS)이 GPU 프로세스 메인 스레드를 채우면 보고 있는 창도 밀립니다.
+// 소프트웨어로 그리는 가상 화면에서는 이 밀림이 생기지 않아 건너뜁니다.
+{
+  const focusedRate = async flags => {
+    const b = await launch(['--disable-backgrounding-occluded-windows', ...flags]);
+    try {
+      const first = (await b.send('Target.getTargets')).targetInfos.find(t => t.type === 'page');
+      const pa = await attach(b, first.targetId, 0);
+      await pa.goto(`${A}/raf.html`);
+      await newWindow(b, `${B}/heavy.html?scene=canvas&hud=0`, 1);
+      await newWindow(b, `${B}/heavy.html?scene=css&hud=0`, 1);
+      await b.send('Target.activateTarget', {targetId: pa.targetId});
+      await sleep(10000);  // 통계 2초 × 우선권 시험 2회 + 여유
+      // await 없이 돌려주면 finally가 먼저 브라우저를 닫습니다.
+      return await pa.raf(3);
+    } finally {
+      await b.close();
+    }
+  };
+  const off = await focusedRate([]);
+  if (median(off) >= 55) {
+    console.log(`SKIP 33. 보고 있는 창 우선: 이 화면에서는 밀림이 없음  ${JSON.stringify(off)}`);
+  } else {
+    const on = await focusedRate(['--framebudget-focus-priority-fps=15']);
+    check('33. 보고 있는 창이 무거운 창들에 밀리면, 켰을 때 30% 이상 빨라짐', median(on) >= median(off) * 1.3, {off, on});
   }
 }
 

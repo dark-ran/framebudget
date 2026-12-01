@@ -82,7 +82,7 @@ async function attach(b, targetId, slot) {
   const {windowId} = await b.send('Browser.getWindowForTarget', {targetId});
   await b.send('Browser.setWindowBounds', {windowId, bounds: {left: slot * (WIDTH + 20), top: 0, width: WIDTH, height: 760}});
   const page = {
-    targetId, slot,
+    targetId, slot, send: s, sessionId,
     eval: async (expr, userGesture = false) =>
       (await s('Runtime.evaluate', {expression: expr, returnByValue: true, userGesture, awaitPromise: true})).result.value,
     goto: async url => { await s('Page.navigate', {url}); await sleep(2000); },
@@ -249,7 +249,8 @@ function check(name, ok, data) {
     await sleep(6000);
     const rec = await ui.eval(`document.getElementById('recommend').innerText`);
     const recRate = Number((rec.match(/초당 약 (\d+)/) || [])[1]);
-    check('15. 자동 추천: 127.0.0.1을 추천하고, 60Hz 화면에서 속도가 45~70', rec.includes('127.0.0.1') && recRate >= 45 && recRate <= 70, rec);
+    // 추천에 적힌 속도는 화면 주사율(60Hz·100Hz 등)을 따르므로, 방금 잰 속도와 비교합니다.
+    check('15. 자동 추천: 127.0.0.1을 추천하고, 속도가 실제 측정값의 ±20% 안', rec.includes('127.0.0.1') && Math.abs(recRate - median(r0)) <= median(r0) * 0.2, {rec, measured: median(r0)});
     await ui.eval(`[...document.querySelectorAll('#recommend button')].find(b => b.textContent.startsWith('15FPS')).click()`);
     await sleep(1500);
     const r1 = await pa.raf(2);
@@ -267,6 +268,23 @@ function check(name, ok, data) {
     const rIp = await pa.raf(2);
     check('26. IP 조각 규칙 "0.1"은 127.0.0.1에 걸리지 않음(기본값 30)', near(rIp, 30), rIp);
     await sendUi('removeSiteRule', ['0.1']);
+    // 화면 캡처(screencast) 중: 기본은 제한이 풀리고, 설정 화면 체크박스를 켜면 유지됩니다.
+    b.on(m => { if (m.method === 'Page.screencastFrame' && m.sessionId === pa.sessionId) pa.send('Page.screencastFrameAck', {sessionId: m.params.sessionId}).catch(() => {}); });
+    await pa.send('Page.startScreencast', {format: 'jpeg', quality: 10});
+    await sleep(1000);
+    const cap0 = await pa.raf(2);
+    check('32. 캡처 중에는 기본으로 제한 해제(≥ 55)', median(cap0) >= 55, cap0);
+    await ui.eval(`document.getElementById('capture').click()`);
+    await sleep(1500);
+    const cap1 = await pa.raf(2);
+    check('32. 설정 화면에서 "캡처 중에도 제한 유지"를 켜면 캡처 중에도 30', near(cap1, 30), cap1);
+    const capExport = JSON.parse(await ui.eval(`new Promise(r => { framebudget.onExport = r; chrome.send('exportSettings'); })`));
+    check('32. 내보내기에 캡처 중 유지 설정이 들어 있음', capExport.keep_limit_while_captured === true, capExport.keep_limit_while_captured);
+    await ui.eval(`document.getElementById('capture').click()`);
+    await sleep(1500);
+    const cap2 = await pa.raf(2);
+    check('32. 다시 끄면 캡처 중 제한 해제(≥ 55)', median(cap2) >= 55, cap2);
+    await pa.send('Page.stopScreencast');
     if (keys) {
       await sendUi('setInputBoost', [false]);
       await pa.focus();

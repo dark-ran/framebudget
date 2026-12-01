@@ -18,6 +18,7 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -417,6 +418,20 @@ def main():
     if args.exe and not os.path.exists(args.exe):
         raise SystemExit(f"실행 파일이 없습니다: {args.exe}")
     exe = args.exe or find_browser(args.browser)
+    # 같은 실행 파일로 띄운 브라우저가 이미 돌고 있으면(오류로 끝난 이전 측정이 남긴 것 등)
+    # 그 부하가 측정에 섞이므로 시작하지 않는다.
+    if sys.platform.startswith("linux"):
+        me = os.path.realpath(exe)
+        left = []
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                try:
+                    if os.path.realpath(f"/proc/{d}/exe") == me:
+                        left.append(d)
+                except OSError:
+                    pass
+        if left:
+            sys.exit(f"이미 실행 중인 측정 대상 브라우저가 있습니다(PID {' '.join(left)}). 종료한 뒤 다시 실행하세요.")
     caps = [int(c) for c in args.caps.split(",")]
     scenes = args.scenes.split(",")
     conds = [("none" if c == 0 else f"{args.method}{c}", c) for c in caps]

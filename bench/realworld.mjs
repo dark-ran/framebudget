@@ -21,6 +21,21 @@ if (!exe || !['sites', 'tabs'].includes(scenario)) {
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// 같은 실행 파일로 띄운 브라우저가 이미 돌고 있으면(예: 오류로 끝난 이전 측정이 남긴 것)
+// 그 부하가 측정에 섞이므로 시작하지 않습니다.
+{
+  const {realpathSync} = await import('node:fs');
+  const me = realpathSync(exe);
+  const left = readdirSync('/proc').filter(d => /^\d+$/.test(d)).filter(d => {
+    try { return realpathSync(`/proc/${d}/exe`) === me; } catch { return false; }
+  });
+  if (left.length) { console.error(`이미 실행 중인 측정 대상 브라우저가 있습니다(PID ${left.join(' ')}). 종료한 뒤 다시 실행하세요.`); process.exit(3); }
+}
+// 오류로 끝나더라도 띄운 브라우저는 남기지 않습니다.
+const launched = new Set();
+process.on('exit', () => { for (const p of launched) try { p.kill('SIGKILL'); } catch {} });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(130));
+
 const server = createServer((req, res) => {
   if (!req.url.startsWith('/index.html')) { res.writeHead(404).end(); return; }
   res.writeHead(200, {'content-type': 'text/html'}).end(readFileSync(join(here, 'index.html')));
@@ -72,6 +87,7 @@ async function launch(flags, maximized) {
     '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', ...(maximized ? ['--start-maximized'] : []),
     ...flags, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+  launched.add(proc); proc.once('exit', () => launched.delete(proc));
   const ws = new WebSocket(await new Promise((resolve, reject) => {
     let buf = '';
     proc.stderr.on('data', d => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });

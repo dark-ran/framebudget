@@ -41,6 +41,7 @@ FrameBudget 기능은 Chromium 원본 소스에 적용하는 패치로 제공합
 | 0028 | 수정 (전체 검토): 설정 화면 — 매초 전체 다시 그리기, 상속 표시, 실행 옵션 표시, 가져오기 검증, 추천 속도 부풀림 |
 | 0029 | 기능: 화면 캡처·탭 공유 중에도 제한을 유지하는 설정 |
 | 0030 | 기능: 보고 있는 창이 다른 창 때문에 느려지면 나머지 탭을 낮추는 설정 |
+| 0031 | 수정: 영상 창을 밀린 창으로 오판해 1분마다 옆 창을 낮추던 문제(재시도 간격 2분부터 두 배씩), 배율 2 화면에서 저해상도가 1/4이 아니라 1/16 픽셀로 그리던 문제 |
 
 0004, 0005, 0008, 0010, 0011은 빌드와 시험에서 나온 오류를 고친 기록입니다. 기능 패치에 합치지 않고 따로 남겼습니다.
 
@@ -76,9 +77,11 @@ Chromium 공식 [Linux 빌드 문서](https://chromium.googlesource.com/chromium
 4. 빌드합니다.
 
    ```bash
-   gn gen out/Default --args="is_debug=false symbol_level=0 is_component_build=true"
+   gn gen out/Default --args="is_debug=false symbol_level=0 is_component_build=true disable_fieldtrial_testing_config=true"
    autoninja -C out/Default -j 6 chrome
    ```
+
+   `disable_fieldtrial_testing_config=true`를 꼭 넣습니다. 직접 빌드한 Chromium은 이 값이 없으면 개발용 실험 설정(`testing/variations/fieldtrial_testing_config.json`)을 켠 채로 실행되어, 정식 Chrome과 다르게 동작합니다. 예를 들어 그 안의 `ThrottleRepeatedNoDamageFrames` 실험은 화면을 바꾸지 않는 rAF가 360프레임 이어지면 프레임 간격을 두 배, 60프레임 더 이어지면 다시 두 배로 늘립니다. 그래서 회전 애니메이션만 있는 페이지가 100Hz 화면에서 3.6초 뒤 50FPS, 곧이어 25FPS로 떨어졌습니다(정식 Chrome 158은 100FPS). 2026-12-01에 발견했고, 그 전의 빌드·배포본(v0.1.0~v0.5.0)과 측정은 이 실험들이 켜진 상태였습니다.
 
    메모리가 30GB인 PC에서 `-j 6`으로 빌드했습니다. 처음부터 끝까지 약 2시간 30분 걸렸습니다. 메모리가 부족하면 `-j` 값을 줄입니다. 빌드를 중간에 멈췄다가 같은 명령으로 다시 실행하면 남은 부분만 이어서 빌드합니다.
 

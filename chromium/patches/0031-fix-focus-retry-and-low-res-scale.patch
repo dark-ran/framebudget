@@ -1,0 +1,136 @@
+From 3209ccc041050db786d03eebb700989369406524 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 18:21:51 +0900
+Subject: [PATCH] =?UTF-8?q?fix:=20=EC=98=81=EC=83=81=20=EC=B0=BD=20?=
+ =?UTF-8?q?=EC=98=A4=ED=8C=90=20=EB=B0=98=EB=B3=B5=EA=B3=BC=20=EA=B3=A0?=
+ =?UTF-8?q?=EB=B0=B0=EC=9C=A8=20=ED=99=94=EB=A9=B4=EC=9D=98=20=EC=A0=80?=
+ =?UTF-8?q?=ED=95=B4=EC=83=81=EB=8F=84=20=EB=B0=B0=EC=9C=A8=20=EC=88=98?=
+ =?UTF-8?q?=EC=A0=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 보고 있는 창 우선: 30FPS 영상처럼 원래 느리게 그리는 탭은 밀린 탭으로
+  보여 우선권을 받았다가 4초 뒤 돌려주는 일을 60초마다 반복했고, 그때마다
+  옆 창이 4초 동안 15FPS로 떨어졌다. 효과가 없던 탭의 재시도 대기를 2분에서
+  시작해 실패마다 두 배(최대 30분)로 늘리고, 다른 사이트로 가면 초기화한다.
+- 저해상도: 에뮬레이션 배율은 절대값이라 0.5를 그대로 보내면 배율 2 화면에서
+  의도의 1/4 픽셀(dpr 0.5)로 그렸다. 화면 배율 × 0.5를 보내고, 배율이 바뀌면
+  다시 보낸다.
+---
+ .../ui/framebudget/framebudget_tab_helper.cc  | 42 +++++++++++++++----
+ .../ui/framebudget/framebudget_tab_helper.h   |  5 ++-
+ 2 files changed, 37 insertions(+), 10 deletions(-)
+
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+index 0c1615dd7d..ff35f220c2 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+@@ -73,8 +73,12 @@ constexpr double kStoppedFps = 10;
+ // its own work, not because of the other tabs.
+ constexpr double kPriorityGain = 1.15;
+ constexpr int kPriorityTrialReports = 2;
+-// How long a tab that priority did not help waits before it may try again.
+-constexpr base::TimeDelta kPriorityRetryDelay = base::Seconds(60);
++// How long a tab that priority did not help waits before it may try again,
++// doubling with each failed try on the same site up to kPriorityMaxRetryDelay.
++// A tab drawing at its own pace (e.g. a 30 FPS video) looks held back, so the
++// other tabs are lowered for one trial each time it tries.
++constexpr base::TimeDelta kPriorityRetryDelay = base::Minutes(2);
++constexpr base::TimeDelta kPriorityMaxRetryDelay = base::Minutes(30);
+ 
+ // Input that means the user is actively working with the page: scrolling,
+ // typing, clicking, dragging or touching. Plain mouse moves are not counted,
+@@ -280,11 +284,21 @@ void FrameBudgetTabHelper::UpdatePriority(double fps) {
+                fps < priority_start_fps_ * kPriorityGain) {
+       VLOG(1) << "FrameBudget: focus priority did not help " << host() << " ("
+               << priority_start_fps_ << " -> " << fps << " FPS)";
+-      priority_retry_after_ = base::TimeTicks::Now() + kPriorityRetryDelay;
++      priority_retry_delay_ =
++          priority_retry_delay_.is_zero()
++              ? kPriorityRetryDelay
++              : std::min(priority_retry_delay_ * 2, kPriorityMaxRetryDelay);
++      priority_retry_after_ = base::TimeTicks::Now() + priority_retry_delay_;
+       SetPriorityTab(nullptr);
+     }
+     return;
+   }
++  // Another site starts without the backoff of the previous one.
++  if (host() != priority_host_) {
++    priority_host_ = host();
++    priority_retry_delay_ = base::TimeDelta();
++    priority_retry_after_ = base::TimeTicks();
++  }
+   // Another tab keeps priority until it gives it up.
+   if (PriorityTab() || !shown || fps < kAnimatingFps ||
+       base::TimeTicks::Now() < priority_retry_after_ ||
+@@ -418,7 +432,7 @@ void FrameBudgetTabHelper::PrimaryMainFrameRenderProcessGone(
+   applied_frame_sink_id_ = viz::FrameSinkId();
+   applied_interval_ = base::TimeDelta();
+   low_res_frame_sink_id_ = viz::FrameSinkId();
+-  applied_low_res_ = false;
++  applied_low_res_scale_ = 0;
+   // The reloaded page counts from 0 in a new viz support.
+   stats_frame_sink_id_ = viz::FrameSinkId();
+ }
+@@ -629,19 +643,29 @@ void FrameBudgetTabHelper::Apply() {
+       widget ? widget->GetFrameSinkId() : viz::FrameSinkId();
+ 
+   // A new widget starts without emulation, so re-send when the widget changes.
+-  const bool low_res = framebudget::LowResEnabled(*prefs(), host());
++  // The emulated scale is absolute, so halve the display's own scale: 0.5 on a
++  // scale 2 display would draw a quarter of the intended pixels.
++  // shortcut: the scale is read when the tab is applied; a window moved to a
++  // display with another scale keeps the old one until the next Apply().
++  const float low_res_scale =
++      framebudget::LowResEnabled(*prefs(), host())
++          ? framebudget::kLowResScale *
++                display::Screen::Get()
++                    ->GetDisplayNearestView(web_contents()->GetNativeView())
++                    .device_scale_factor()
++          : 0;
+   if (!widget || (frame_sink_id == low_res_frame_sink_id_ &&
+-                  low_res == applied_low_res_)) {
++                  low_res_scale == applied_low_res_scale_)) {
+     low_res_pending_ = false;
+   } else {
+     // Remember it only once the widget took it; until then OnStatsTimer()
+     // keeps retrying, also when the widget changed in between.
+-    low_res_pending_ = (low_res || applied_low_res_) &&
++    low_res_pending_ = (low_res_scale > 0 || applied_low_res_scale_ > 0) &&
+                        !content::SetFrameBudgetDeviceScaleFactor(
+-                           widget, low_res ? framebudget::kLowResScale : 0);
++                           widget, low_res_scale);
+     if (!low_res_pending_) {
+       low_res_frame_sink_id_ = frame_sink_id;
+-      applied_low_res_ = low_res;
++      applied_low_res_scale_ = low_res_scale;
+     }
+   }
+   const int fps = boosted_ && !tab_override_fps_ ? 0 : Decide().fps;
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.h b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+index 8d6a1a2982..1ac07ca40c 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.h
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+@@ -182,7 +182,8 @@ class FrameBudgetTabHelper
+   viz::FrameSinkId applied_frame_sink_id_;
+   base::TimeDelta applied_interval_;
+   bool applied_keep_ = false;
+-  bool applied_low_res_ = false;
++  // Emulated device scale factor sent for low resolution; 0 when off.
++  float applied_low_res_scale_ = 0;
+   bool low_res_pending_ = false;
+   // Players with video that are playing. Kept by id because a player's
+   // has_video can change while it plays without a notification, so a stop
+@@ -206,6 +207,8 @@ class FrameBudgetTabHelper
+   double priority_start_fps_ = 0;
+   int priority_reports_ = 0;
+   base::TimeTicks priority_retry_after_;
++  base::TimeDelta priority_retry_delay_;
++  std::string priority_host_;
+   base::OneShotTimer indicator_timer_;
+   PrefChangeRegistrar pref_change_registrar_;
+   // Every widget of the page that gets input: the main frame and each
+-- 
+2.53.0
+

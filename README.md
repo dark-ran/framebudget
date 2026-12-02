@@ -4,7 +4,7 @@
 
 *An open-source Chromium-based browser that cuts rendering power with per-site, per-tab frame-rate budgets.*
 
-> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v0.5.0)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
+> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v1.0.0)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
 
 ## 문제
 
@@ -28,12 +28,12 @@ FrameBudget은 **웹 콘텐츠가 프레임을 만드는 빈도 자체를 사이
 
 ## 내려받기와 실행
 
-[Release v0.5.0](https://github.com/dark-ran/framebudget/releases/tag/v0.5.0)에서 Linux x86-64용 묶음(164MB)을 받습니다. v0.5.0에는 패치 0020까지 들어 있습니다. 그 뒤의 수정과 기능(0021~0030: 전체 검토 수정, 캡처 중 유지, 보고 있는 창 우선 등)은 [직접 빌드](chromium/README.md)해야 쓸 수 있습니다. Ubuntu에서 빌드하고 시험했으며, Windows와 macOS에서는 실행되지 않습니다.
+[Release v1.0.0](https://github.com/dark-ran/framebudget/releases/tag/v1.0.0)에서 Linux x86-64용 묶음(164MB)을 받습니다. 패치 0001~0031이 모두 들어 있고, 개발용 실험 설정을 끈 빌드입니다. Ubuntu에서 빌드하고 시험했으며, Windows와 macOS에서는 실행되지 않습니다.
 
 ```bash
-sha256sum -c FrameBudget-0.5.0-linux-x64.tar.xz.sha256
-tar -xJf FrameBudget-0.5.0-linux-x64.tar.xz
-./FrameBudget-0.5.0-linux-x64/framebudget
+sha256sum -c FrameBudget-1.0.0-linux-x64.tar.xz.sha256
+tar -xJf FrameBudget-1.0.0-linux-x64.tar.xz
+./FrameBudget-1.0.0-linux-x64/framebudget
 ```
 
 - 주소창에 `chrome://framebudget`을 입력하면 기본값, 사이트 규칙, 열린 탭의 상태를 보고 바꿀 수 있습니다.
@@ -229,10 +229,13 @@ viz FrameSinkManager (GPU 프로세스)
 - [x] 빌드한 FrameBudget으로 전력 재측정 (Firefox 결과와 비교)
 - [x] 사이트별 "입력 시 해제" 끄기 (게임처럼 계속 입력하는 사이트용)
 - [x] 외장 GPU(100Hz 모니터) 환경 측정
-- [x] Linux 배포용 빌드와 Release (v0.1.0 ~ v0.5.0)
+- [x] Linux 배포용 빌드와 Release (v0.1.0 ~ v1.0.0)
+- [x] 전체 검토 5회와 결함 수정 (0026~0028)
+- [x] 화면 캡처 중 제한 유지 설정, 보고 있는 창 우선 (0029~0031)
+- [x] 실제 사이트·여러 창·전체 화면 영상 측정, 개발용 실험 설정을 끈 빌드로 재측정
 - [ ] 120·144Hz 모니터 측정
 - [x] 사이트별 저해상도 모드 (devicePixelRatio 0.5)
-- [ ] 저해상도 모드 전력 측정 (외장 GPU로 그리는 조건)
+- [x] 저해상도 모드 전력 측정 (시험 장면에서는 효과 없음)
 
 패치는 Chromium `156.0.8078.48`에 적용해 Ubuntu에서 빌드했습니다. 헤드리스 모드에서 사이트 규칙대로 페이지의 프레임이 60·30·15FPS로 제한되고, CSS 애니메이션도 함께 제한되며, 입력 중에는 제한이 잠시 풀리는 것을 확인했습니다. 창 모드에서 Alt+Shift+F 단축키와 상태 표시도 확인했습니다. 자세한 내용은 [Chromium 빌드 문서](chromium/README.md)에 있습니다.
 

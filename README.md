@@ -110,6 +110,8 @@ FPS를 제한하는 기술 자체는 새롭지 않습니다. FrameBudget의 목�
 - **원본:** [`bench/results/20261202-051150-chrome-budget`](bench/results/20261202-051150-chrome-budget)
 - 11-17과 달리 모니터를 켠 채, 최대화한 일반 창(1853×961)으로 쟀습니다. 새 프로필의 시작 작업을 끄는 옵션(`--disable-background-networking --disable-component-update`)을 넣었고, 빌드도 개발용 실험 설정을 끈 것(`disable_fieldtrial_testing_config=true`)입니다. 이유는 아래 "측정하면서 찾은 함정"에 적었습니다. 그 전의 측정(11-17, 12-01 [`20261201-114152`](bench/results/20261201-114152-chrome-budget))은 실험 설정이 켜진 빌드였습니다.
 
+![FPS 제한에 따른 PC 전체 전력 막대그래프](docs/images/power-chart.png)
+
 | 장면 | 제한 없음 | 30FPS (100Hz에서 25FPS) | 15FPS |
 |---|---|---|---|
 | 정적 문서 | 29.7W | 29.6W (0%) | 29.7W (0%) |
@@ -155,6 +157,10 @@ FPS를 제한하는 기술 자체는 새롭지 않습니다. FrameBudget의 목�
 - 외부 사이트는 내용이 바뀌므로 다시 재면 값이 달라질 수 있습니다.
 
 **창 4개를 나란히 (CSS, Canvas, WebGL 시험 장면과 "게임" 역할의 WebGL 창)**
+
+![보고 있는 창 우선을 켜자 밀리던 창이 33FPS에서 100FPS로 회복되는 데모](docs/images/focus-priority.webp)
+
+실제 화면(100Hz)에서 녹화한 장면입니다. 처음에는 노란 테두리 창(보고 있는 창)도 다른 무거운 창들에 밀려 33FPS 안팎입니다. 설정 화면에서 "보고 있는 창 우선"을 켜면(나머지 15FPS) 몇 초 뒤 나머지 창은 14FPS로 내려가고 보고 있는 창은 100FPS로 돌아옵니다. 창은 Chromium의 화면 캡처가 아니라 X11 창 녹화(`ffmpeg x11grab`)로 찍었습니다. Chromium 캡처를 쓰면 캡처 중에는 제한이 풀리기 때문입니다.
 
 | 조건 | 창별 FPS | CPU+GPU 전력 | Chromium CPU | 외장 GPU 클럭 |
 |---|---|---|---|---|

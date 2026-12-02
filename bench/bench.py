@@ -314,6 +314,16 @@ def _taskkill(pids, force):
                        capture_output=True)
 
 
+def remove_singleton(profile):
+    """Chromium이 /tmp에 만드는 싱글턴 폴더(org.chromium.Chromium.*)는 종료해도 남으므로 지운다."""
+    try:
+        d = os.path.dirname(os.readlink(Path(profile) / "SingletonSocket"))
+    except OSError:
+        return
+    if d.startswith("/tmp/org.chromium.Chromium."):
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def close(proc):
     # 먼저 창을 정상 종료해서 다음 실행에 '복원' 안내가 뜨지 않게 한다
     _taskkill(browser_pids(), force=False)
@@ -494,6 +504,7 @@ def main():
                         continue
                     finally:
                         close(proc)
+                        remove_singleton(profile)
                     row = {"rep": rep + 1, "scene": scene, "condition": label, "cap": cap,
                            "fps": page["fps"], "interval_p50_ms": page["interval_p50_ms"],
                            "interval_p95_ms": page["interval_p95_ms"], **power,

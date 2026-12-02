@@ -12,7 +12,7 @@
 //       영상 창을 "밀린 창"으로 잘못 보고 옆 창을 낮추는지 --seconds(기본 70)초 동안 1초 단위로 봅니다.
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFileSync, readdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {readFileSync, readdirSync, mkdtempSync, rmSync, readlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -151,6 +151,8 @@ async function once() {
             chrome_cpu_pct: Math.round((b.ticks - a.ticks) / sec), wakeups_per_s: Math.round((b.switches - a.switches) / sec), priority};
   } finally {
     ws.close(); proc.kill(); await new Promise(r => proc.once('exit', r));
+    // Chromium이 /tmp에 만드는 싱글턴 폴더(org.chromium.Chromium.*)는 종료해도 남으므로 함께 지웁니다.
+    try { const d = dirname(readlinkSync(join(prof, 'SingletonSocket'))); if (d.startsWith('/tmp/org.chromium.Chromium.')) rmSync(d, {recursive: true, force: true}); } catch {}
     try { rmSync(prof, {recursive: true, force: true, maxRetries: 10, retryDelay: 500}); } catch {}
   }
 }

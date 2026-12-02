@@ -3,7 +3,7 @@
 // Node 22 이상(내장 WebSocket·fetch)만 있으면 됩니다.
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync, readlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -23,7 +23,10 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 async function launch(flags) {
   const profile = mkdtempSync(join(tmpdir(), 'fb-check-'));
+  // 새 프로필은 켜자마자 구성요소를 내려받고, 받는 도중 종료되면 /tmp/org.chromium.Chromium.*에
+  // 임시 파일이 남습니다. 시험에는 필요 없으므로 끕니다.
   const proc = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check',
+    '--disable-component-update', '--disable-background-networking',
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', ...extra, ...flags, 'about:blank'],
     {stdio: ['ignore', 'ignore', 'pipe']});
   const port = await new Promise((resolve, reject) => {
@@ -36,6 +39,8 @@ async function launch(flags) {
   return {port, close: async () => {
     proc.kill(); await exited;
     // 하위 프로세스가 늦게 끝나 지우지 못해도 시험 결과에는 영향이 없습니다.
+    // Chromium이 /tmp에 만드는 싱글턴 폴더(org.chromium.Chromium.*)는 종료해도 남으므로 함께 지웁니다.
+    try { const d = dirname(readlinkSync(join(profile, 'SingletonSocket'))); if (d.startsWith('/tmp/org.chromium.Chromium.')) rmSync(d, {recursive: true, force: true}); } catch {}
     try { rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 500}); }
     catch { console.warn(`임시 프로필을 지우지 못함: ${profile}`); }
   }};

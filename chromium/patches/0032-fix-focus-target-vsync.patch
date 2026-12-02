@@ -1,0 +1,67 @@
+From abd77bf121cfa02b0bea792198e3c632fc4fdae1 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 10:53:21 +0900
+Subject: [PATCH] =?UTF-8?q?fix:=20=EB=B3=B4=EA=B3=A0=20=EC=9E=88=EB=8A=94?=
+ =?UTF-8?q?=20=EC=B0=BD=20=EC=9A=B0=EC=84=A0=EC=9D=B4=20FPS=20=EA=B7=9C?=
+ =?UTF-8?q?=EC=B9=99=20=ED=83=AD=EC=9D=84=20=EB=B0=80=EB=A6=B0=20=ED=83=AD?=
+ =?UTF-8?q?=EC=9C=BC=EB=A1=9C=20=EC=98=A4=ED=8C=90=ED=95=98=EB=8D=98=20?=
+ =?UTF-8?q?=EB=AC=B8=EC=A0=9C?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+FPS 상한은 화면 주기 단위로 맞춰져, 100Hz 화면에서 30FPS 규칙 탭은 25FPS,
+60FPS 규칙은 50FPS로 그린다. 목표 속도를 규칙 값(30) 그대로 잡아 85%(25.5)와
+비교하는 바람에, 규칙대로 정상적으로 그리는 탭을 보고 있으면 우선권을 받아
+옆 창을 4초 동안 15FPS로 낮췄다(재시도 대기 2분, 4분, ...마다 반복).
+목표 속도를 화면 주사율 / ceil(상한 간격 × 주사율 − 0.1)로 계산한다.
+viz가 상한보다 0.1 vsync 일찍 프레임을 허용하는 것과 같은 계산이다.
+---
+ .../ui/framebudget/framebudget_tab_helper.cc  | 23 ++++++++++++-------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+index ff35f220c2..ae363674ff 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <string>
+ #include <utility>
+ 
+@@ -305,15 +306,21 @@ void FrameBudgetTabHelper::UpdatePriority(double fps) {
+       framebudget::FocusPriorityFps(*prefs()) == 0) {
+     return;
+   }
+-  // The rate it may draw at: the display's, or its own limit if lower.
+-  double target = display::Screen::Get()
+-                      ->GetDisplayNearestView(web_contents()->GetNativeView())
+-                      .display_frequency();
+-  if (target <= 0) {
+-    target = 60;
+-  }
++  // The rate it may draw at: the display's, or its own limit if lower. A limit
++  // takes whole vsyncs (viz lets a frame through a tenth of a vsync early), so
++  // 30 FPS on a 100 Hz display draws 25 FPS; comparing with 30 would make every
++  // limited tab look held back.
++  double refresh = display::Screen::Get()
++                       ->GetDisplayNearestView(web_contents()->GetNativeView())
++                       .display_frequency();
++  if (refresh <= 0) {
++    refresh = 60;
++  }
++  double target = refresh;
+   if (applied_interval_.is_positive()) {
+-    target = std::min(target, 1 / applied_interval_.InSecondsF());
++    const double vsyncs =
++        std::ceil(applied_interval_.InSecondsF() * refresh - 0.1);
++    target = refresh / std::max(1.0, vsyncs);
+   }
+   if (fps < target * kHeldBackShare) {
+     priority_start_fps_ = fps;
+-- 
+2.53.0
+

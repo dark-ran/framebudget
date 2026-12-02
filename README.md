@@ -4,7 +4,7 @@
 
 *An open-source Chromium-based browser that cuts rendering power with per-site, per-tab frame-rate budgets.*
 
-> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v1.0.0)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
+> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v1.0.1)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
 
 ## 문제
 
@@ -28,12 +28,12 @@ FrameBudget은 **웹 콘텐츠가 프레임을 만드는 빈도 자체를 사이
 
 ## 내려받기와 실행
 
-[Release v1.0.0](https://github.com/dark-ran/framebudget/releases/tag/v1.0.0)에서 Linux x86-64용 묶음(164MB)을 받습니다. 패치 0001~0031이 모두 들어 있고, 개발용 실험 설정을 끈 빌드입니다. Ubuntu에서 빌드하고 시험했으며, Windows와 macOS에서는 실행되지 않습니다.
+[Release v1.0.1](https://github.com/dark-ran/framebudget/releases/tag/v1.0.1)에서 Linux x86-64용 묶음(164MB)을 받습니다. 패치 0001~0032가 모두 들어 있고, 개발용 실험 설정을 끈 빌드입니다. Ubuntu에서 빌드하고 시험했으며, Windows와 macOS에서는 실행되지 않습니다.
 
 ```bash
-sha256sum -c FrameBudget-1.0.0-linux-x64.tar.xz.sha256
-tar -xJf FrameBudget-1.0.0-linux-x64.tar.xz
-./FrameBudget-1.0.0-linux-x64/framebudget
+sha256sum -c FrameBudget-1.0.1-linux-x64.tar.xz.sha256
+tar -xJf FrameBudget-1.0.1-linux-x64.tar.xz
+./FrameBudget-1.0.1-linux-x64/framebudget
 ```
 
 - 주소창에 `chrome://framebudget`을 입력하면 기본값, 사이트 규칙, 열린 탭의 상태를 보고 바꿀 수 있습니다.
@@ -236,9 +236,9 @@ viz FrameSinkManager (GPU 프로세스)
 - [x] 빌드한 FrameBudget으로 전력 재측정 (Firefox 결과와 비교)
 - [x] 사이트별 "입력 시 해제" 끄기 (게임처럼 계속 입력하는 사이트용)
 - [x] 외장 GPU(100Hz 모니터) 환경 측정
-- [x] Linux 배포용 빌드와 Release (v0.1.0 ~ v1.0.0)
+- [x] Linux 배포용 빌드와 Release (v0.1.0 ~ v1.0.1)
 - [x] 전체 검토 5회와 결함 수정 (0026~0028)
-- [x] 화면 캡처 중 제한 유지 설정, 보고 있는 창 우선 (0029~0031)
+- [x] 화면 캡처 중 제한 유지 설정, 보고 있는 창 우선 (0029~0032)
 - [x] 실제 사이트·여러 창·전체 화면 영상 측정, 개발용 실험 설정을 끈 빌드로 재측정
 - [ ] 120·144Hz 모니터 측정
 - [x] 사이트별 저해상도 모드 (devicePixelRatio 0.5)

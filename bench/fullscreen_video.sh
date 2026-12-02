@@ -25,7 +25,10 @@ for rep in $(seq "$REPS"); do
       g1=$(awk '{print $14+$15}' /proc/$G/stat); e1=$(cat $RAPL)
       dg=$(echo "$W" | awk '{s+=$1;n++} END{printf "%.1f", s/n}')
       echo "rep=$rep mode=$mode fps=$fps pkg_w=$(awk -v a=$e0 -v b=$e1 'BEGIN{printf "%.1f", (b-a)/15e6}') dgpu_w=$dg gnome_shell_cpu=$(( (g1-g0)/15 ))%"
-      kill $CH; wait $CH 2>/dev/null; rm -rf "$PROF"; sleep 5
+      kill $CH; wait $CH 2>/dev/null
+      # Chromium이 /tmp에 만드는 싱글턴 폴더는 종료해도 남으므로 함께 지웁니다.
+      S=$(dirname "$(readlink "$PROF/SingletonSocket" 2>/dev/null)"); case "$S" in /tmp/org.chromium.Chromium.*) rm -rf "$S" ;; esac
+      rm -rf "$PROF"; sleep 5
     done
   done
 done

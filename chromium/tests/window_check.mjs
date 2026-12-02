@@ -6,7 +6,7 @@
 // 데스크톱 환경이 정하므로, 좌표로 클릭하지 않도록 이 옵션을 씁니다.
 import {spawn, execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync, readlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -39,7 +39,10 @@ const WIDTH = 680;  // 창 두 개를 겹치지 않게 나란히 둡니다.
 
 async function launch(flags) {
   const profile = mkdtempSync(join(tmpdir(), 'fb-window-'));
+  // 새 프로필은 켜자마자 구성요소를 내려받고, 받는 도중 종료되면 /tmp/org.chromium.Chromium.*에
+  // 임시 파일이 남습니다. 시험에는 필요 없으므로 끕니다.
   const proc = spawn(chrome, ['--ozone-platform=x11', '--no-first-run', '--no-default-browser-check',
+    '--disable-component-update', '--disable-background-networking',
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', `--window-size=${WIDTH},760`,
     '--window-position=0,0', ...extra, ...flags,
     ...(process.env.FB_LOG ? ['--enable-logging=stderr', '--vmodule=framebudget_tab_helper=1'] : []),
@@ -70,6 +73,8 @@ async function launch(flags) {
     close: async () => {
       ws.close(); proc.kill(); await exited;
       // 하위 프로세스가 늦게 끝나 지우지 못해도 시험 결과에는 영향이 없습니다.
+      // Chromium이 /tmp에 만드는 싱글턴 폴더(org.chromium.Chromium.*)는 종료해도 남으므로 함께 지웁니다.
+      try { const d = dirname(readlinkSync(join(profile, 'SingletonSocket'))); if (d.startsWith('/tmp/org.chromium.Chromium.')) rmSync(d, {recursive: true, force: true}); } catch {}
       try { rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 500}); }
       catch (e) { console.warn(`임시 프로필을 지우지 못함: ${profile}`); }
     },

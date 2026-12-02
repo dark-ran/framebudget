@@ -5,7 +5,7 @@
 // 필요: Linux RAPL(energy_uj 읽기 권한), nvidia-smi, Node 22 이상
 import {spawn, execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFileSync, readdirSync, mkdtempSync, rmSync, mkdirSync, writeFileSync} from 'node:fs';
+import {readFileSync, readdirSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -102,6 +102,8 @@ async function launch(flags, maximized) {
   const exited = new Promise(r => proc.once('exit', r));
   return {proc, send, on: h => handlers.push(h), close: async () => {
     ws.close(); proc.kill(); await exited;
+    // Chromium이 /tmp에 만드는 싱글턴 폴더(org.chromium.Chromium.*)는 종료해도 남으므로 함께 지웁니다.
+    try { const d = dirname(readlinkSync(join(profile, 'SingletonSocket'))); if (d.startsWith('/tmp/org.chromium.Chromium.')) rmSync(d, {recursive: true, force: true}); } catch {}
     try { rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 500}); } catch {}
   }};
 }

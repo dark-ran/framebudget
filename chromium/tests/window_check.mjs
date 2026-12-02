@@ -516,6 +516,27 @@ function check(name, ok, data) {
   }
 }
 
+// 자기 FPS 규칙대로 그리는 탭은 밀린 탭이 아닙니다. 100Hz 화면에서 30FPS 규칙은 25FPS로
+// 그려지는데, 이를 30과 비교하면 옆 창을 잘못 낮춥니다(0032에서 고침).
+{
+  const b = await launch(['--disable-backgrounding-occluded-windows', '--framebudget-sites=127.0.0.1=30',
+                          '--framebudget-focus-priority-fps=15']);
+  try {
+    const first = (await b.send('Target.getTargets')).targetInfos.find(t => t.type === 'page');
+    const pb = await attach(b, first.targetId, 1);
+    await pb.goto(`${B}/raf.html`);
+    const pa = await newWindow(b, `${A}/raf.html`, 0);
+    await sleep(1500);
+    // 잘못 낮추면 활성화 뒤 몇 초 안에 일어나므로, 활성화 직후부터 10초를 봅니다.
+    await b.send('Target.activateTarget', {targetId: pa.targetId});
+    const side = await pb.raf(10);
+    // 첫 칸은 측정 시작과 1초 집계가 어긋난 부분 구간이라 뺍니다.
+    check('34. 30FPS 규칙 창을 보고 있어도 옆 창(제한 없음)을 낮추지 않음(≥ 55)', Math.min(...side.slice(1)) >= 55, side);
+  } finally {
+    await b.close();
+  }
+}
+
 server.close();
 const failed = results.filter(ok => !ok).length;
 console.log(`\n${results.length - failed}/${results.length} 통과`);

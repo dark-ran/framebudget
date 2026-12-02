@@ -4,7 +4,7 @@
 
 *An open-source Chromium-based browser that cuts rendering power with per-site, per-tab frame-rate budgets.*
 
-> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v1.0.0)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
+> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v1.0.1)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
 
 ## 문제
 
@@ -28,12 +28,12 @@ FrameBudget은 **웹 콘텐츠가 프레임을 만드는 빈도 자체를 사이
 
 ## 내려받기와 실행
 
-[Release v1.0.0](https://github.com/dark-ran/framebudget/releases/tag/v1.0.0)에서 Linux x86-64용 묶음(164MB)을 받습니다. 패치 0001~0031이 모두 들어 있고, 개발용 실험 설정을 끈 빌드입니다. Ubuntu에서 빌드하고 시험했으며, Windows와 macOS에서는 실행되지 않습니다.
+[Release v1.0.1](https://github.com/dark-ran/framebudget/releases/tag/v1.0.1)에서 Linux x86-64용 묶음(164MB)을 받습니다. 패치 0001~0032가 모두 들어 있고, 개발용 실험 설정을 끈 빌드입니다. Ubuntu에서 빌드하고 시험했으며, Windows와 macOS에서는 실행되지 않습니다.
 
 ```bash
-sha256sum -c FrameBudget-1.0.0-linux-x64.tar.xz.sha256
-tar -xJf FrameBudget-1.0.0-linux-x64.tar.xz
-./FrameBudget-1.0.0-linux-x64/framebudget
+sha256sum -c FrameBudget-1.0.1-linux-x64.tar.xz.sha256
+tar -xJf FrameBudget-1.0.1-linux-x64.tar.xz
+./FrameBudget-1.0.1-linux-x64/framebudget
 ```
 
 - 주소창에 `chrome://framebudget`을 입력하면 기본값, 사이트 규칙, 열린 탭의 상태를 보고 바꿀 수 있습니다.
@@ -84,7 +84,7 @@ FPS를 제한하는 기술 자체는 새롭지 않습니다. FrameBudget의 목�
 
 직접 빌드한 FrameBudget 브라우저로 같은 장면을 다시 측정했습니다. 같은 브라우저에서 페이지 스크립트만 제한하는 방식(확장 프로그램 수준, `js`)도 함께 재서 비교했습니다.
 
-- **환경:** 데스크톱 (AMD Ryzen, NVIDIA GeForce RTX 5060 Ti, 1920×1080 100Hz), Ubuntu, 창 모드
+- **환경:** 데스크톱 (AMD Ryzen, NVIDIA GeForce RTX 5060 Ti, 1920×1080 100Hz), Ubuntu, 전체 화면(kiosk), 모니터 전원 꺼짐
 - **측정:** CPU 패키지 전력(RAPL) + 외장 GPU 전력(`nvidia-smi`)의 합계. 조건마다 40초씩 3회, 조건 순서를 돌려 가며 측정한 중앙값 (2026-11-17)
 - **원본:** [`bench/results/20261117-143526-chrome-budget`](bench/results/20261117-143526-chrome-budget), [`bench/results/20261117-151229-chrome-js`](bench/results/20261117-151229-chrome-js)
 
@@ -102,7 +102,8 @@ FPS를 제한하는 기술 자체는 새롭지 않습니다. FrameBudget의 목�
 - Canvas와 WebGL처럼 스크립트가 직접 그리는 장면에서는 두 방식의 효과가 비슷했습니다.
 - WebGL은 그리기를 외장 GPU가 맡아서 CPU 패키지 전력은 12%만 줄었습니다. 외장 GPU 전력은 13.8W에서 8.4W로 줄었습니다. 외장 GPU를 함께 재지 않았다면 효과를 작게 봤을 것입니다.
 - CSS 장면은 제한 없음일 때도 36FPS밖에 나오지 않을 만큼 무거워서, 30FPS 제한의 효과가 작게 나왔습니다.
-- 이 측정은 패치 0011 이전 빌드로 했습니다. 그래서 100Hz 화면에서 30FPS 열은 실제로 28~32FPS로 그려졌습니다. 아래 2026-12-01 재측정에서는 25FPS입니다.
+- 이 측정은 패치 0011 이전 빌드로 했습니다. 그래서 100Hz 화면에서 30FPS 열은 실제로 28~32FPS로 그려졌습니다. 아래 2026-12-02 재측정에서는 25FPS입니다.
+- 이 측정에는 나중에 찾은 함정 두 가지가 섞여 있습니다. 새 프로필의 시작 작업이 측정 구간에 들어갔고, 개발용 실험 설정이 켜진 빌드였습니다(아래 "측정하면서 찾은 함정"). 정적 문서가 제한에 따라 −4%로 나온 것도 이 잡음으로 봅니다. 현재 기준값은 아래 2026-12-02 재측정입니다.
 - 한계: PC 한 대에서만 측정했습니다. 값은 브라우저만이 아니라 PC 전체의 CPU 패키지 전력과 GPU 전력이고, 아무것도 하지 않을 때도 약 24W가 나옵니다. 모니터 전력은 포함하지 않았습니다. 장면은 직접 만든 시험 페이지입니다.
 
 ### 2026-12-02 재측정 (패치 0031까지, 모니터 켜짐)
@@ -235,9 +236,9 @@ viz FrameSinkManager (GPU 프로세스)
 - [x] 빌드한 FrameBudget으로 전력 재측정 (Firefox 결과와 비교)
 - [x] 사이트별 "입력 시 해제" 끄기 (게임처럼 계속 입력하는 사이트용)
 - [x] 외장 GPU(100Hz 모니터) 환경 측정
-- [x] Linux 배포용 빌드와 Release (v0.1.0 ~ v1.0.0)
+- [x] Linux 배포용 빌드와 Release (v0.1.0 ~ v1.0.1)
 - [x] 전체 검토 5회와 결함 수정 (0026~0028)
-- [x] 화면 캡처 중 제한 유지 설정, 보고 있는 창 우선 (0029~0031)
+- [x] 화면 캡처 중 제한 유지 설정, 보고 있는 창 우선 (0029~0032)
 - [x] 실제 사이트·여러 창·전체 화면 영상 측정, 개발용 실험 설정을 끈 빌드로 재측정
 - [ ] 120·144Hz 모니터 측정
 - [x] 사이트별 저해상도 모드 (devicePixelRatio 0.5)

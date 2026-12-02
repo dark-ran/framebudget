@@ -1,0 +1,98 @@
+[
+ {
+  "scene": "earth.nullschool.net (바람 지도, Canvas)",
+  "condition": "none",
+  "n": 3,
+  "pkg_w": 21.36,
+  "dgpu_w": 16.21,
+  "total_w": 37.57,
+  "chrome_cpu_pct": 23.2,
+  "gpu_mhz": 1147,
+  "pstate": "P5/P3/P5",
+  "fps": [
+   0
+  ],
+  "total_vs_none_pct": 0,
+  "cpu_vs_none_pct": 0
+ },
+ {
+  "scene": "earth.nullschool.net (바람 지도, Canvas)",
+  "condition": "fps15",
+  "n": 3,
+  "pkg_w": 19.93,
+  "dgpu_w": 13.89,
+  "total_w": 33.7,
+  "chrome_cpu_pct": 19.4,
+  "gpu_mhz": 922,
+  "pstate": "P5/P5/P5",
+  "fps": [
+   0
+  ],
+  "total_vs_none_pct": -10.3,
+  "cpu_vs_none_pct": -16.4
+ },
+ {
+  "scene": "threejs.org 예제 (WebGL 애니메이션)",
+  "condition": "none",
+  "n": 3,
+  "pkg_w": 24.18,
+  "dgpu_w": 23.18,
+  "total_w": 47.45,
+  "chrome_cpu_pct": 61.6,
+  "gpu_mhz": 1365,
+  "pstate": "P3/P3/P3",
+  "fps": [
+   0
+  ],
+  "total_vs_none_pct": 0,
+  "cpu_vs_none_pct": 0
+ },
+ {
+  "scene": "threejs.org 예제 (WebGL 애니메이션)",
+  "condition": "fps15",
+  "n": 3,
+  "pkg_w": 19.76,
+  "dgpu_w": 13.52,
+  "total_w": 33.41,
+  "chrome_cpu_pct": 16.5,
+  "gpu_mhz": 862,
+  "pstate": "P5/P5/P5",
+  "fps": [
+   0
+  ],
+  "total_vs_none_pct": -29.6,
+  "cpu_vs_none_pct": -73.2
+ },
+ {
+  "scene": "www.naver.com (포털 첫 화면)",
+  "condition": "none",
+  "n": 3,
+  "pkg_w": 22.99,
+  "dgpu_w": 9.87,
+  "total_w": 32.86,
+  "chrome_cpu_pct": 34.4,
+  "gpu_mhz": 562,
+  "pstate": "P8/P8/P8",
+  "fps": [
+   0
+  ],
+  "total_vs_none_pct": 0,
+  "cpu_vs_none_pct": 0
+ },
+ {
+  "scene": "www.naver.com (포털 첫 화면)",
+  "condition": "fps15",
+  "n": 3,
+  "pkg_w": 19.42,
+  "dgpu_w": 9.92,
+  "total_w": 29.340000000000003,
+  "chrome_cpu_pct": 14.7,
+  "gpu_mhz": 555,
+  "pstate": "P8/P8/P8",
+  "fps": [
+   0
+  ],
+  "total_vs_none_pct": -10.7,
+  "cpu_vs_none_pct": -57.3
+ }
+]

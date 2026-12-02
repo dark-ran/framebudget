@@ -1,0 +1,568 @@
+From a29c3664d68d5199bf25014223a635be1020d735 Mon Sep 17 00:00:00 2001
+From: dark-ran <74461793+dark-ran@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 09:44:26 +0900
+Subject: [PATCH] =?UTF-8?q?feat:=20=ED=99=94=EB=A9=B4=20=EC=BA=A1=EC=B2=98?=
+ =?UTF-8?q?=C2=B7=ED=83=AD=20=EA=B3=B5=EC=9C=A0=20=EC=A4=91=EC=97=90?=
+ =?UTF-8?q?=EB=8F=84=20=EC=A0=9C=ED=95=9C=EC=9D=84=20=EC=9C=A0=EC=A7=80?=
+ =?UTF-8?q?=ED=95=98=EB=8A=94=20=EC=84=A4=EC=A0=95=20=EC=B6=94=EA=B0=80?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Chromium은 캡처 중인 프레임 싱크의 모든 throttling을 푼다. 녹화·공유 화면이
+부드러워야 하는 경우가 많아 기본값은 그대로 두고, 설정으로 고를 수 있게 한다.
+
+- 설정 화면 체크박스 "화면 캡처·탭 공유 중에도 제한 유지", 실행 옵션
+  --framebudget-keep-limit-while-captured, 설정 내보내기·가져오기에 포함.
+- SetFrameBudgetInterval에 keep_while_captured를 함께 보내고, viz는 캡처 중인
+  싱크 가운데 이 표시가 있는 예산의 하위 싱크에만 FrameBudget 간격을 상한으로
+  남긴다. 다른 throttling은 원래대로 풀린다.
+- Host는 이 표시까지 기억해 GPU 프로세스 재시작 뒤 다시 보낸다.
+- 탭 헬퍼는 적용 캐시에 이 표시를 넣어, 설정만 바뀌어도 다시 보낸다.
+---
+ .../ui/framebudget/framebudget_policy.cc      |  9 ++++
+ .../ui/framebudget/framebudget_policy.h       |  9 ++++
+ .../ui/framebudget/framebudget_tab_helper.cc  | 13 +++--
+ .../ui/framebudget/framebudget_tab_helper.h   |  1 +
+ .../browser/ui/framebudget/framebudget_ui.cc  | 22 ++++++++-
+ .../viz/host/host_frame_sink_manager.cc       | 13 +++--
+ components/viz/host/host_frame_sink_manager.h | 10 ++--
+ .../frame_sinks/frame_sink_manager_impl.cc    | 49 ++++++++++++++++---
+ .../frame_sinks/frame_sink_manager_impl.h     |  8 ++-
+ components/viz/test/test_frame_sink_manager.h |  3 +-
+ .../frame_rate_throttling.cc                  |  6 ++-
+ .../public/browser/frame_rate_throttling.h    |  6 ++-
+ .../compositing/frame_sink_manager.mojom      |  6 ++-
+ 13 files changed, 126 insertions(+), 29 deletions(-)
+
+diff --git a/chrome/browser/ui/framebudget/framebudget_policy.cc b/chrome/browser/ui/framebudget/framebudget_policy.cc
+index 27fff45901..c4ae022129 100644
+--- a/chrome/browser/ui/framebudget/framebudget_policy.cc
++++ b/chrome/browser/ui/framebudget/framebudget_policy.cc
+@@ -32,6 +32,8 @@ constexpr char kInactiveWindowFpsSwitch[] = "framebudget-inactive-window-fps";
+ constexpr char kBatteryDefaultFpsSwitch[] = "framebudget-battery-default-fps";
+ constexpr char kAssumeBatterySwitch[] = "framebudget-assume-battery";
+ constexpr char kLiftDuringVideoSwitch[] = "framebudget-lift-during-video";
++constexpr char kKeepWhileCapturedSwitch[] =
++    "framebudget-keep-limit-while-captured";
+ constexpr char kIdleFpsSwitch[] = "framebudget-idle-fps";
+ constexpr char kIdleSecondsSwitch[] = "framebudget-idle-seconds";
+ constexpr int kDefaultIdleSeconds = 30;
+@@ -105,6 +107,7 @@ CommandLineConfig::CommandLineConfig() {
+   }
+   assume_battery = command_line.HasSwitch(kAssumeBatterySwitch);
+   lift_during_video = command_line.HasSwitch(kLiftDuringVideoSwitch);
++  keep_while_captured = command_line.HasSwitch(kKeepWhileCapturedSwitch);
+   if (command_line.HasSwitch(kIdleFpsSwitch)) {
+     idle_fps = ParseFps(command_line.GetSwitchValueASCII(kIdleFpsSwitch));
+   }
+@@ -124,6 +127,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterListPref(kNoInputBoostSitesPref);
+   registry->RegisterListPref(kLowResSitesPref);
+   registry->RegisterBooleanPref(kLiftDuringVideoPref, false);
++  registry->RegisterBooleanPref(kKeepWhileCapturedPref, false);
+   registry->RegisterIntegerPref(kIdleFpsPref, 0);
+   registry->RegisterIntegerPref(kInactiveWindowFpsPref, 0);
+   registry->RegisterIntegerPref(kBatteryDefaultFpsPref, 0);
+@@ -257,6 +261,11 @@ bool InputBoostAllowed(const PrefService& prefs, std::string_view host) {
+   return true;
+ }
+ 
++bool KeepWhileCaptured(const PrefService& prefs) {
++  return GetCommandLineConfig().keep_while_captured ||
++         prefs.GetBoolean(kKeepWhileCapturedPref);
++}
++
+ bool LowResEnabled(const PrefService& prefs, std::string_view host) {
+   for (const std::string& site : GetCommandLineConfig().low_res_sites) {
+     if (HostMatches(host, site)) {
+diff --git a/chrome/browser/ui/framebudget/framebudget_policy.h b/chrome/browser/ui/framebudget/framebudget_policy.h
+index 6e27db7a81..cdbdac4f0e 100644
+--- a/chrome/browser/ui/framebudget/framebudget_policy.h
++++ b/chrome/browser/ui/framebudget/framebudget_policy.h
+@@ -46,6 +46,9 @@ inline constexpr char kNoInputBoostSitesPref[] =
+ inline constexpr char kLowResSitesPref[] = "framebudget.low_res_sites";
+ // Whether a tab playing video runs without a limit.
+ inline constexpr char kLiftDuringVideoPref[] = "framebudget.lift_during_video";
++// Whether the limit stays applied while the tab is captured or shared.
++inline constexpr char kKeepWhileCapturedPref[] =
++    "framebudget.keep_limit_while_captured";
+ // shortcut: one fixed scale for every low-res site; make it a setting if users
+ // need to pick per site.
+ inline constexpr float kLowResScale = 0.5f;
+@@ -58,6 +61,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
+ //   --framebudget-no-input-boost=game.example,play.example
+ //   --framebudget-low-res=game.example,play.example
+ //   --framebudget-lift-during-video
++//   --framebudget-keep-limit-while-captured
+ //   --framebudget-idle-fps=15
+ //   --framebudget-idle-seconds=30  (how long without input counts as idle)
+ //   --framebudget-inactive-window-fps=10
+@@ -81,6 +85,7 @@ struct CommandLineConfig {
+   std::optional<int> battery_default_fps;
+   bool assume_battery = false;
+   bool lift_during_video = false;
++  bool keep_while_captured = false;
+   std::optional<int> idle_fps;
+   std::optional<int> idle_seconds;
+ };
+@@ -134,6 +139,10 @@ bool InputBoostAllowed(const PrefService& prefs, std::string_view host);
+ // Whether a tab showing `host` renders at kLowResScale.
+ bool LowResEnabled(const PrefService& prefs, std::string_view host);
+ 
++// Whether the limit stays applied while a tab is captured or shared. By
++// default capture lifts it, like Chromium's own throttling.
++bool KeepWhileCaptured(const PrefService& prefs);
++
+ // Stable identifier of `source`, used by chrome://framebudget.
+ std::string_view SourceId(Source source);
+ 
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+index 7c6e0f8724..000ca28788 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.cc
+@@ -139,7 +139,8 @@ FrameBudgetTabHelper::FrameBudgetTabHelper(content::WebContents* web_contents)
+         framebudget::kInputBoostPref, framebudget::kNoInputBoostSitesPref,
+         framebudget::kInactiveWindowFpsPref, framebudget::kLowResSitesPref,
+         framebudget::kLiftDuringVideoPref, framebudget::kIdleFpsPref,
+-        framebudget::kBatteryDefaultFpsPref}) {
++        framebudget::kBatteryDefaultFpsPref,
++        framebudget::kKeepWhileCapturedPref}) {
+     pref_change_registrar_.Add(
+         pref, base::BindRepeating(&FrameBudgetTabHelper::Apply,
+                                   base::Unretained(this)));
+@@ -279,7 +280,7 @@ void FrameBudgetTabHelper::WebContentsDestroyed() {
+   widget_observations_.RemoveAllObservations();
+   pref_change_registrar_.RemoveAll();
+   content::SetFrameBudgetForFrameSink(applied_frame_sink_id_,
+-                                      base::TimeDelta());
++                                      base::TimeDelta(), false);
+   applied_frame_sink_id_ = viz::FrameSinkId();
+ }
+ 
+@@ -544,8 +545,9 @@ void FrameBudgetTabHelper::Apply() {
+   const int fps = boosted_ && !tab_override_fps_ ? 0 : Decide().fps;
+   const base::TimeDelta interval =
+       fps > 0 ? base::Hertz(fps) : base::TimeDelta();
++  const bool keep = framebudget::KeepWhileCaptured(*prefs());
+   if (frame_sink_id == applied_frame_sink_id_ &&
+-      interval == applied_interval_) {
++      interval == applied_interval_ && keep == applied_keep_) {
+     return;
+   }
+ 
+@@ -553,11 +555,12 @@ void FrameBudgetTabHelper::Apply() {
+   if (applied_frame_sink_id_.is_valid() &&
+       applied_frame_sink_id_ != frame_sink_id) {
+     content::SetFrameBudgetForFrameSink(applied_frame_sink_id_,
+-                                        base::TimeDelta());
++                                        base::TimeDelta(), false);
+   }
+-  content::SetFrameBudgetForFrameSink(frame_sink_id, interval);
++  content::SetFrameBudgetForFrameSink(frame_sink_id, interval, keep);
+   applied_frame_sink_id_ = frame_sink_id;
+   applied_interval_ = interval;
++  applied_keep_ = keep;
+ 
+   VLOG(1) << "FrameBudget: " << host() << " -> " << DescribeFps(fps)
+           << (boosted_ ? " (input boost)" : "") << ", frame sink "
+diff --git a/chrome/browser/ui/framebudget/framebudget_tab_helper.h b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+index 121835956f..faeab485b4 100644
+--- a/chrome/browser/ui/framebudget/framebudget_tab_helper.h
++++ b/chrome/browser/ui/framebudget/framebudget_tab_helper.h
+@@ -177,6 +177,7 @@ class FrameBudgetTabHelper
+   bool boosted_ = false;
+   viz::FrameSinkId applied_frame_sink_id_;
+   base::TimeDelta applied_interval_;
++  bool applied_keep_ = false;
+   bool applied_low_res_ = false;
+   bool low_res_pending_ = false;
+   // Players with video that are playing. Kept by id because a player's
+diff --git a/chrome/browser/ui/framebudget/framebudget_ui.cc b/chrome/browser/ui/framebudget/framebudget_ui.cc
+index 418efc03f3..1a261b6877 100644
+--- a/chrome/browser/ui/framebudget/framebudget_ui.cc
++++ b/chrome/browser/ui/framebudget/framebudget_ui.cc
+@@ -65,6 +65,7 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
+   <div id="option-notes"></div>
+   <label><input type="checkbox" id="boost"> 스크롤·입력 중에는 잠깐 제한 풀기</label>
+   <label><input type="checkbox" id="video"> 영상이 재생되는 탭은 제한 풀기</label>
++  <label><input type="checkbox" id="capture"> 화면 캡처·탭 공유 중에도 제한 유지</label>
+ </section>
+ 
+ <section>
+@@ -226,6 +227,8 @@ function renderControls(state) {
+   const cl = state.commandLineOverrides;
+   $('video').checked = state.liftDuringVideo || !!cl.liftDuringVideo;
+   $('video').disabled = !!cl.liftDuringVideo;
++  $('capture').checked = state.keepWhileCaptured || !!cl.keepWhileCaptured;
++  $('capture').disabled = !!cl.keepWhileCaptured;
+   // 0은 '쓰지 않음'이라 기본 선택지의 '제한 없음' 대신 이름을 바꿔 보여 줍니다.
+   // 실행 옵션이 우선하면 그 값을 보여 주고 바꿀 수 없게 합니다.
+   const offSelect = (key, msg) => {
+@@ -446,6 +449,7 @@ let addRequest = 0;
+ let nextRequest = 1;
+ $('boost').onchange = () => chrome.send('setInputBoost', [$('boost').checked]);
+ $('video').onchange = () => chrome.send('setLiftDuringVideo', [$('video').checked]);
++$('capture').onchange = () => chrome.send('setKeepWhileCaptured', [$('capture').checked]);
+ $('export').onclick = () => chrome.send('exportSettings');
+ $('import').onchange = async () => {
+   const file = $('import').files[0];
+@@ -514,6 +518,8 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     Register("setInputBoost", &FrameBudgetHandler::HandleSetInputBoost);
+     Register("setLiftDuringVideo",
+              &FrameBudgetHandler::HandleSetLiftDuringVideo);
++    Register("setKeepWhileCaptured",
++             &FrameBudgetHandler::HandleSetKeepWhileCaptured);
+     Register("setInactiveWindowFps",
+              &FrameBudgetHandler::HandleSetInactiveWindowFps);
+     Register("setBatteryDefaultFps",
+@@ -589,6 +595,14 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     SendState();
+   }
+ 
++  void HandleSetKeepWhileCaptured(const base::ListValue& args) {
++    if (args.size() == 1 && args[0].is_bool()) {
++      prefs()->SetBoolean(framebudget::kKeepWhileCapturedPref,
++                          args[0].GetBool());
++    }
++    SendState();
++  }
++
+   void HandleSetInputBoost(const base::ListValue& args) {
+     if (args.size() == 1 && args[0].is_bool()) {
+       prefs()->SetBoolean(framebudget::kInputBoostPref, args[0].GetBool());
+@@ -826,7 +840,8 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+       framebudget::kDefaultFpsPref, framebudget::kInactiveWindowFpsPref,
+       framebudget::kBatteryDefaultFpsPref, framebudget::kIdleFpsPref};
+   static constexpr const char* kBoolPrefs[] = {
+-      framebudget::kInputBoostPref, framebudget::kLiftDuringVideoPref};
++      framebudget::kInputBoostPref, framebudget::kLiftDuringVideoPref,
++      framebudget::kKeepWhileCapturedPref};
+   static constexpr const char* kListPrefs[] = {
+       framebudget::kNoInputBoostSitesPref, framebudget::kLowResSitesPref};
+ 
+@@ -853,6 +868,8 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     state.Set("idleFps", prefs()->GetInteger(framebudget::kIdleFpsPref));
+     state.Set("liftDuringVideo",
+               prefs()->GetBoolean(framebudget::kLiftDuringVideoPref));
++    state.Set("keepWhileCaptured",
++              prefs()->GetBoolean(framebudget::kKeepWhileCapturedPref));
+     // Command line values win over the saved ones above.
+     base::DictValue overrides;
+     if (command_line.inactive_window_fps) {
+@@ -867,6 +884,9 @@ class FrameBudgetHandler : public content::WebUIMessageHandler {
+     if (command_line.lift_during_video) {
+       overrides.Set("liftDuringVideo", true);
+     }
++    if (command_line.keep_while_captured) {
++      overrides.Set("keepWhileCaptured", true);
++    }
+     state.Set("commandLineOverrides", std::move(overrides));
+     state.Set("idleSeconds",
+               static_cast<int>(framebudget::IdleTimeout().InSeconds()));
+diff --git a/components/viz/host/host_frame_sink_manager.cc b/components/viz/host/host_frame_sink_manager.cc
+index 341436666f..f315ac6f1f 100644
+--- a/components/viz/host/host_frame_sink_manager.cc
++++ b/components/viz/host/host_frame_sink_manager.cc
+@@ -457,17 +457,19 @@ void HostFrameSinkManager::StopThrottlingAllFrameSinks() {
+ 
+ void HostFrameSinkManager::SetFrameBudgetInterval(
+     const FrameSinkId& frame_sink_id,
+-    base::TimeDelta interval) {
++    base::TimeDelta interval,
++    bool keep_while_captured) {
+   // Remembered so that a restarted Viz gets it again.
+   if (interval.is_positive()) {
+-    frame_budget_intervals_[frame_sink_id] = interval;
++    frame_budget_intervals_[frame_sink_id] = {interval, keep_while_captured};
+   } else {
+     frame_budget_intervals_.erase(frame_sink_id);
+   }
+   // Viz may be disconnected (e.g. the GPU process just died); the interval is
+   // sent again from RegisterAfterConnectionLoss().
+   if (frame_sink_manager_) {
+-    frame_sink_manager_->SetFrameBudgetInterval(frame_sink_id, interval);
++    frame_sink_manager_->SetFrameBudgetInterval(frame_sink_id, interval,
++                                                keep_while_captured);
+   }
+ }
+ 
+@@ -561,8 +563,9 @@ void HostFrameSinkManager::RegisterAfterConnectionLoss() {
+ 
+   // FrameBudget: a new Viz instance knows no intervals, and the browser side
+   // believes they are already applied, so send them again.
+-  for (const auto& [frame_sink_id, interval] : frame_budget_intervals_) {
+-    frame_sink_manager_->SetFrameBudgetInterval(frame_sink_id, interval);
++  for (const auto& [frame_sink_id, budget] : frame_budget_intervals_) {
++    frame_sink_manager_->SetFrameBudgetInterval(frame_sink_id, budget.first,
++                                                budget.second);
+   }
+ 
+   // Re-arm pending non-empty frame notifications, since the new Viz instance
+diff --git a/components/viz/host/host_frame_sink_manager.h b/components/viz/host/host_frame_sink_manager.h
+index f433d17018..c0f5f96ec8 100644
+--- a/components/viz/host/host_frame_sink_manager.h
++++ b/components/viz/host/host_frame_sink_manager.h
+@@ -11,6 +11,7 @@
+ #include <string>
+ #include <unordered_map>
+ #include <utility>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/check.h"
+@@ -327,7 +328,8 @@ class VIZ_HOST_EXPORT HostFrameSinkManager
+   void StartThrottlingAllFrameSinks(base::TimeDelta interval);
+   void StopThrottlingAllFrameSinks();
+   void SetFrameBudgetInterval(const FrameSinkId& frame_sink_id,
+-                              base::TimeDelta interval);
++                              base::TimeDelta interval,
++                              bool keep_while_captured);
+   // FrameBudget: frames drawn and BeginFrames skipped by throttling for
+   // |frame_sink_id| and its descendants.
+   void GetFrameBudgetStats(
+@@ -477,8 +479,10 @@ class VIZ_HOST_EXPORT HostFrameSinkManager
+   std::unordered_map<FrameSinkId, FrameSinkData, FrameSinkIdHash>
+       frame_sink_data_map_;
+ 
+-  // FrameBudget intervals that are in effect, re-sent after Viz restarts.
+-  base::flat_map<FrameSinkId, base::TimeDelta> frame_budget_intervals_;
++  // FrameBudget intervals that are in effect, with their keep-while-captured
++  // flag, re-sent after Viz restarts.
++  base::flat_map<FrameSinkId, std::pair<base::TimeDelta, bool>>
++      frame_budget_intervals_;
+ 
+   base::flat_map<FrameSinkId, base::ScopedClosureRunner>
+       frame_sink_invalidate_callbacks_;
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+index 3fa84621c8..944002da78 100644
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+@@ -232,6 +232,7 @@ void FrameSinkManagerImpl::InvalidateFrameSinkId(
+   // Drop the FrameBudget interval before the sink goes away, so the throttling
+   // update that destroying it triggers no longer applies it to children.
+   frame_budget_intervals_.erase(frame_sink_id);
++  frame_budget_kept_while_captured_.erase(frame_sink_id);
+ 
+   // Destroy the [Root]CompositorFrameSinkImpl if there is one.
+   sink_map_.erase(frame_sink_id);
+@@ -1262,6 +1263,7 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
+ 
+   base::flat_set<FrameSinkId> throttles;
+   base::flat_map<FrameSinkId, base::TimeDelta> budgets;
++  base::flat_map<FrameSinkId, base::TimeDelta> kept_budgets;
+   base::flat_set<FrameSinkId> captures;
+ 
+   // Identify anything which would affect throttling from ancestors or
+@@ -1282,6 +1284,10 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
+       if (it != frame_budget_intervals_.end()) {
+         base::TimeDelta& budget = budgets[root];
+         budget = std::max(budget, it->second);
++        if (frame_budget_kept_while_captured_.contains(id)) {
++          base::TimeDelta& kept = kept_budgets[root];
++          kept = std::max(kept, it->second);
++        }
+       }
+     }
+     if (check_captures && captured_frame_sink_ids_.contains(id)) {
+@@ -1300,7 +1306,7 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
+   });
+ 
+   // Apply the identified rules.
+-  ApplyThrottlingRules(throttles, budgets, captures);
++  ApplyThrottlingRules(throttles, budgets, kept_budgets, captures);
+ }
+ 
+ void FrameSinkManagerImpl::Throttle(const std::vector<FrameSinkId>& ids,
+@@ -1323,12 +1329,18 @@ void FrameSinkManagerImpl::StopThrottlingAllFrameSinks() {
+ 
+ void FrameSinkManagerImpl::SetFrameBudgetInterval(
+     const FrameSinkId& frame_sink_id,
+-    base::TimeDelta interval) {
++    base::TimeDelta interval,
++    bool keep_while_captured) {
+   if (interval.is_positive()) {
+     frame_budget_intervals_[frame_sink_id] = interval;
+   } else {
+     frame_budget_intervals_.erase(frame_sink_id);
+   }
++  if (interval.is_positive() && keep_while_captured) {
++    frame_budget_kept_while_captured_.insert(frame_sink_id);
++  } else {
++    frame_budget_kept_while_captured_.erase(frame_sink_id);
++  }
+   UpdateThrottling();
+ }
+ 
+@@ -1349,6 +1361,7 @@ void FrameSinkManagerImpl::GetFrameBudgetStats(
+ void FrameSinkManagerImpl::ApplyThrottlingRules(
+     const base::flat_set<FrameSinkId>& throttled_roots,
+     const base::flat_map<FrameSinkId, base::TimeDelta>& budget_roots,
++    const base::flat_map<FrameSinkId, base::TimeDelta>& kept_budget_roots,
+     const base::flat_set<FrameSinkId>& captured_roots) {
+   // Apply throttling
+   base::flat_set<FrameSinkId> throttled;
+@@ -1388,12 +1401,32 @@ void FrameSinkManagerImpl::ApplyThrottlingRules(
+     }
+   }
+ 
+-  // Do not allow throttling on frame sinks currently being captured.
++  // FrameBudget: budgets the user chose to keep during capture.
++  base::flat_map<FrameSinkId, base::TimeDelta> kept_budgets;
++  for (const auto& [root, interval] : kept_budget_roots) {
++    RecurseChildren(root,
++                    [&kept_budgets, interval](const FrameSinkId& frame_sink_id) {
++                      base::TimeDelta& budget = kept_budgets[frame_sink_id];
++                      budget = std::max(budget, interval);
++                    });
++  }
++
++  // Do not allow throttling on frame sinks currently being captured, except
++  // for a kept FrameBudget, which then replaces every other throttle.
+   for (const auto& id : captured_roots) {
+-    RecurseChildren(id, [this](const FrameSinkId& frame_sink_id) {
+-      if (auto* support = GetFrameSinkForId(frame_sink_id)) {
++    RecurseChildren(id, [this, &kept_budgets](const FrameSinkId& frame_sink_id) {
++      auto* support = GetFrameSinkForId(frame_sink_id);
++      if (!support) {
++        return;
++      }
++      auto it = kept_budgets.find(frame_sink_id);
++      if (it == kept_budgets.end()) {
+         support->SetAllowThrottling(false);
++        return;
+       }
++      support->SetThrottleInterval(it->second);
++      support->SetFrameBudgetFloor(it->second);
++      support->SetThrottleIntervalIsCap(true);
+     });
+   }
+ }
+@@ -1411,8 +1444,12 @@ void FrameSinkManagerImpl::UpdateThrottling() {
+     support->SetFrameBudgetFloor(base::TimeDelta());
+   }
+ 
++  base::flat_map<FrameSinkId, base::TimeDelta> kept_budgets;
++  for (const auto& id : frame_budget_kept_while_captured_) {
++    kept_budgets[id] = frame_budget_intervals_.at(id);
++  }
+   ApplyThrottlingRules(frame_sink_ids_to_throttle_, frame_budget_intervals_,
+-                       captured_frame_sink_ids_);
++                       kept_budgets, captured_frame_sink_ids_);
+ }
+ 
+ bool FrameSinkManagerImpl::ThrottleIntervalHasEffect() const {
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.h b/components/viz/service/frame_sinks/frame_sink_manager_impl.h
+index a92c0a1fda..5cff3f79f3 100644
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.h
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.h
+@@ -206,7 +206,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+   void StartThrottlingAllFrameSinks(base::TimeDelta interval) override;
+   void StopThrottlingAllFrameSinks() override;
+   void SetFrameBudgetInterval(const FrameSinkId& frame_sink_id,
+-                              base::TimeDelta interval) override;
++                              base::TimeDelta interval,
++                              bool keep_while_captured) override;
+   void GetFrameBudgetStats(const FrameSinkId& frame_sink_id,
+                            GetFrameBudgetStatsCallback callback) override;
+   void ClearUnclaimedViewTransitionResources(
+@@ -549,10 +550,11 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+   // Applies throttling to all descendants of `throttled_roots`, lengthens the
+   // interval of all descendants of `budget_roots` to their FrameBudget
+   // interval, and disables throttling for all descendants of `captured_roots`
+-  // (e.g. during video capture).
++  // (e.g. during video capture) except the budgets of `kept_budget_roots`.
+   void ApplyThrottlingRules(
+       const base::flat_set<FrameSinkId>& throttled_roots,
+       const base::flat_map<FrameSinkId, base::TimeDelta>& budget_roots,
++      const base::flat_map<FrameSinkId, base::TimeDelta>& kept_budget_roots,
+       const base::flat_set<FrameSinkId>& captured_roots);
+ 
+   // Check to see if |throttle_interval_| has any effect. For example if
+@@ -682,6 +684,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+   // FrameBudget: per-frame-sink minimum BeginFrame intervals, each applying to
+   // the frame sink and all its descendants. See SetFrameBudgetInterval().
+   base::flat_map<FrameSinkId, base::TimeDelta> frame_budget_intervals_;
++  // Keys of `frame_budget_intervals_` that stay applied during capture.
++  base::flat_set<FrameSinkId> frame_budget_kept_while_captured_;
+ 
+ #if BUILDFLAG(IS_ANDROID)
+   base::flat_map<uint32_t, base::ScopedClosureRunner> cached_back_buffers_;
+diff --git a/components/viz/test/test_frame_sink_manager.h b/components/viz/test/test_frame_sink_manager.h
+index ad6c719a83..9dd665bf83 100644
+--- a/components/viz/test/test_frame_sink_manager.h
++++ b/components/viz/test/test_frame_sink_manager.h
+@@ -95,7 +95,8 @@ class TestFrameSinkManagerImpl : public mojom::FrameSinkManager {
+   void StartThrottlingAllFrameSinks(base::TimeDelta interval) override {}
+   void StopThrottlingAllFrameSinks() override {}
+   void SetFrameBudgetInterval(const FrameSinkId& frame_sink_id,
+-                              base::TimeDelta interval) override {}
++                              base::TimeDelta interval,
++                              bool keep_while_captured) override {}
+   void GetFrameBudgetStats(const FrameSinkId& frame_sink_id,
+                            GetFrameBudgetStatsCallback callback) override {
+     std::move(callback).Run(0, 0);
+diff --git a/content/browser/performance_manager/frame_rate_throttling.cc b/content/browser/performance_manager/frame_rate_throttling.cc
+index 877c025b20..1b32895e6a 100644
+--- a/content/browser/performance_manager/frame_rate_throttling.cc
++++ b/content/browser/performance_manager/frame_rate_throttling.cc
+@@ -56,13 +56,15 @@ CONTENT_EXPORT void UpdateThrottlingFrameSinks(
+ 
+ CONTENT_EXPORT void SetFrameBudgetForFrameSink(
+     const viz::FrameSinkId& frame_sink_id,
+-    base::TimeDelta interval) {
++    base::TimeDelta interval,
++    bool keep_while_captured) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
+   // viz::HostFrameSinkManager is not available in some unittest.
+   if (!GetHostFrameSinkManager() || !frame_sink_id.is_valid()) {
+     return;
+   }
+-  GetHostFrameSinkManager()->SetFrameBudgetInterval(frame_sink_id, interval);
++  GetHostFrameSinkManager()->SetFrameBudgetInterval(frame_sink_id, interval,
++                                                    keep_while_captured);
+ }
+ 
+ void GetFrameBudgetStats(
+diff --git a/content/public/browser/frame_rate_throttling.h b/content/public/browser/frame_rate_throttling.h
+index 294df0efd5..5b8f96f4a6 100644
+--- a/content/public/browser/frame_rate_throttling.h
++++ b/content/public/browser/frame_rate_throttling.h
+@@ -65,12 +65,14 @@ CONTENT_EXPORT void UpdateThrottlingFrameSinks(
+ // functions above, so different tabs can run at different frame rates. The
+ // limit never shortens an interval chosen by the functions above. A zero
+ // `interval` removes the limit, and it is dropped automatically when the frame
+-// sink goes away.
++// sink goes away. Screen or tab capture lifts the limit unless
++// `keep_while_captured` is true.
+ //
+ // Should be called from the UI thread.
+ CONTENT_EXPORT void SetFrameBudgetForFrameSink(
+     const viz::FrameSinkId& frame_sink_id,
+-    base::TimeDelta interval);
++    base::TimeDelta interval,
++    bool keep_while_captured);
+ 
+ // FrameBudget: reports, for `frame_sink_id` and its current descendants, the
+ // compositor frames submitted and the BeginFrames a client asked for but did
+diff --git a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
+index 329268cd23..2647d6c65a 100644
+--- a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
++++ b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
+@@ -223,9 +223,11 @@ interface FrameSinkManager {
+   // Throttle(), each frame sink keeps its own interval, so different tabs can
+   // run at different frame rates. This only ever lengthens the interval chosen
+   // by the other throttling rules. A zero |interval| removes the limit. The
+-  // limit is dropped when |frame_sink_id| is invalidated.
++  // limit is dropped when |frame_sink_id| is invalidated. Capture normally
++  // lifts the limit; |keep_while_captured| keeps it applied instead.
+   SetFrameBudgetInterval(
+-      FrameSinkId frame_sink_id, mojo_base.mojom.TimeDelta interval);
++      FrameSinkId frame_sink_id, mojo_base.mojom.TimeDelta interval,
++      bool keep_while_captured);
+ 
+   // FrameBudget: totals for |frame_sink_id| and all its descendant sinks since
+   // they were created: frames submitted, and BeginFrames a client asked for
+-- 
+2.53.0
+

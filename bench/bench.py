@@ -18,6 +18,7 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -273,7 +274,7 @@ def sample_counters(seconds, pids=frozenset()):
 
 # ---- 브라우저 실행 ----
 
-def launch(browser, exe, profile, url, browser_fps, headless=False, extra=()):
+def launch(browser, exe, profile, url, browser_fps, headless=False, extra=(), maximized=False):
     """browser_fps: 브라우저 수준 FPS 상한 (0은 제한 없음).
     Firefox는 layout.frame_rate, Chromium 계열은 FrameBudget 패치의 --framebudget-default-fps로 건다.
     headless: 창을 띄우지 않는다. 소프트웨어 렌더링이라 GPU 장면의 결과는 실제 화면과 다를 수 있다."""
@@ -287,7 +288,9 @@ def launch(browser, exe, profile, url, browser_fps, headless=False, extra=()):
         args = [exe, f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                 "--disable-extensions", "--disable-sync", "--hide-crash-restore-bubble",
                 "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-                *extra, "--headless=new" if headless else "--kiosk", url]
+                # 새 프로필은 켠 뒤 약 1분 동안 구성요소 내려받기 등으로 CPU를 써서 측정 구간에 섞인다
+                "--disable-background-networking", "--disable-component-update",
+                *extra, "--headless=new" if headless else "--start-maximized" if maximized else "--kiosk", url]
         if browser_fps:
             args.insert(1, f"--framebudget-default-fps={browser_fps}")
     return subprocess.Popen(args)
@@ -402,6 +405,10 @@ def main():
                     help="Chromium 계열에 그대로 넘길 실행 옵션. 여러 번 쓸 수 있음. 예: --browser-arg=--no-sandbox")
     ap.add_argument("--headless", action="store_true",
                     help="창을 띄우지 않고 측정. 기본값(전체 화면 kiosk)은 실제 화면 조건에 가깝다")
+    # GNOME(Wayland)은 전체 화면 창이 매 주사마다 그리지 않으면 gnome-shell이 CPU를 크게 써서
+    # FPS 제한의 효과를 가린다(2026-12-01 확인). 일반 창으로 쓰는 경우를 재려면 이 옵션을 쓴다.
+    ap.add_argument("--maximized", action="store_true",
+                    help="Chromium 계열을 전체 화면 대신 최대화한 일반 창으로 띄운다")
     args = ap.parse_args()
 
     if args.method == "pref" and args.browser != "firefox":
@@ -411,6 +418,20 @@ def main():
     if args.exe and not os.path.exists(args.exe):
         raise SystemExit(f"실행 파일이 없습니다: {args.exe}")
     exe = args.exe or find_browser(args.browser)
+    # 같은 실행 파일로 띄운 브라우저가 이미 돌고 있으면(오류로 끝난 이전 측정이 남긴 것 등)
+    # 그 부하가 측정에 섞이므로 시작하지 않는다.
+    if sys.platform.startswith("linux"):
+        me = os.path.realpath(exe)
+        left = []
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                try:
+                    if os.path.realpath(f"/proc/{d}/exe") == me:
+                        left.append(d)
+                except OSError:
+                    pass
+        if left:
+            sys.exit(f"이미 실행 중인 측정 대상 브라우저가 있습니다(PID {' '.join(left)}). 종료한 뒤 다시 실행하세요.")
     caps = [int(c) for c in args.caps.split(",")]
     scenes = args.scenes.split(",")
     conds = [("none" if c == 0 else f"{args.method}{c}", c) for c in caps]
@@ -460,7 +481,7 @@ def main():
                     inbox.expect(run_id)
                     ac = on_ac_power()
                     proc = launch(args.browser, exe, profile, url, cap if args.method in ("pref", "budget") else 0, args.headless,
-                                  args.browser_arg)
+                                  args.browser_arg, args.maximized)
                     try:
                         if not inbox.begin.wait(args.warmup + 60):
                             raise RuntimeError("페이지가 측정을 시작하지 않았습니다")

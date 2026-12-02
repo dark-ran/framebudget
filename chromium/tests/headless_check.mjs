@@ -79,12 +79,23 @@ async function drawFramesPerSec(p, sec) {
   return +(count / sec).toFixed(1);
 }
 
-async function run(label, flags, withInput, withCss = true) {
+// 화면 캡처(screencast) 중 rAF 횟수. 캡처는 기본으로 제한을 풀고, 설정으로 유지할 수 있습니다.
+async function rafDuringCapture(p, sec) {
+  p.on(m => { if (m.method === 'Page.screencastFrame') p.send('Page.screencastFrameAck', {sessionId: m.params.sessionId}); });
+  await p.send('Page.startScreencast', {format: 'jpeg', quality: 10});
+  await sleep(1000);
+  const counts = await rafPerSec(p, sec);
+  await p.send('Page.stopScreencast');
+  return counts;
+}
+
+async function run(label, flags, withInput, withCss = true, withCapture = false) {
   const b = await launch(flags);
   const out = {label};
   try {
     const p = await open(b.port, `${base}/raf.html`);
     out.raf = await rafPerSec(p, 3);
+    if (withCapture) out.raf_during_capture = await rafDuringCapture(p, 3);
     if (withInput) {
       const wheel = async () => {
         const end = Date.now() + 2000;
@@ -111,9 +122,10 @@ async function run(label, flags, withInput, withCss = true) {
 
 const results = [
   await run('제한 없음', [], false),
-  await run('127.0.0.1=15', ['--framebudget-sites=127.0.0.1=15'], true),
-  await run('127.0.0.1=15, 입력 시 해제 끔',
-            ['--framebudget-sites=127.0.0.1=15', '--framebudget-no-input-boost=127.0.0.1'], true, false),
+  await run('127.0.0.1=15', ['--framebudget-sites=127.0.0.1=15'], true, true, true),
+  await run('127.0.0.1=15, 입력 시 해제 끔, 캡처 중 유지',
+            ['--framebudget-sites=127.0.0.1=15', '--framebudget-no-input-boost=127.0.0.1',
+             '--framebudget-keep-limit-while-captured'], true, false, true),
 ];
 console.log(JSON.stringify(results, null, 1));
 
@@ -128,6 +140,8 @@ const checks = {
   '15FPS CSS DrawFrame ≈ 15': Math.abs(fb.css_draw_frames - 15) <= 2,
   '제한 없음 CSS DrawFrame ≈ 60': free.css_draw_frames >= 55,
   '입력 시 해제 끈 사이트는 휠 입력 중에도 rAF ≈ 15': Math.max(...noBoost.raf_during_wheel) <= 17,
+  '기본 설정은 캡처 중 제한 해제(rAF ≥ 55)': median(fb.raf_during_capture) >= 55,
+  '캡처 중 유지 설정은 캡처 중에도 rAF ≈ 15': Math.abs(median(noBoost.raf_during_capture) - 15) <= 2,
 };
 for (const [k, v] of Object.entries(checks)) console.log(`${v ? 'PASS' : 'FAIL'} ${k}`);
 server.close();

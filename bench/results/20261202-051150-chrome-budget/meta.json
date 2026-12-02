@@ -1,0 +1,37 @@
+{
+  "browser": "chrome",
+  "version": "Chromium 156.0.8078.48",
+  "method": "budget",
+  "args": {
+    "browser": "chrome",
+    "method": "budget",
+    "exe": "/home/hyunseo/바탕화면/project/framebudget-chromium/chromium-build/src/out/Default/chrome",
+    "caps": "0,30,15",
+    "scenes": "static,css,canvas,webgl",
+    "reps": 3,
+    "warmup": 10,
+    "duration": 40,
+    "cooldown": 10,
+    "settle": 20,
+    "page_args": "",
+    "browser_arg": [
+      "--no-sandbox",
+      "--test-type"
+    ],
+    "headless": false,
+    "maximized": true
+  },
+  "idle": {
+    "pkg_w": 20.141,
+    "cores_w": 0.953,
+    "gfx_w": null,
+    "cpu_pct": 2.181,
+    "gpu3d_pct": null,
+    "gpu3d_other_pct": null,
+    "samples": 10,
+    "dgpu_w": 10.545,
+    "total_w": 30.686
+  },
+  "viewport": "1853x961",
+  "on_ac_all_runs": true
+}

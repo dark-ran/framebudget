@@ -4,8 +4,6 @@
 
 *An open-source Chromium-based browser that cuts rendering power with per-site, per-tab frame-rate budgets.*
 
-> 현재 단계: Chromium 패치를 빌드해 동작과 전력 절감을 확인했고, Linux용 실행 파일을 [Release](https://github.com/dark-ran/framebudget/releases/tag/v1.0.1)로 배포합니다. 진행 상황은 [로드맵](#로드맵)에서 확인할 수 있습니다.
-
 ## 문제
 
 요즘 모니터는 120Hz, 144Hz가 흔하고, 웹 페이지는 애니메이션, Canvas, WebGL 게임처럼 쉬지 않고 화면을 다시 그리는 경우가 많습니다. 브라우저는 기본적으로 모니터 주사율에 맞춰 최대한 부드럽게 그리기 때문에, 사용자가 "이 사이트는 15프레임이면 충분하다"고 판단해도 이를 선택할 방법이 없습니다. 그 결과 노트북에서는 배터리가, 데스크톱에서는 전력과 발열이 불필요하게 소모됩니다.
@@ -240,7 +238,6 @@ viz FrameSinkManager (GPU 프로세스)
 - [x] 전체 검토 5회와 결함 수정 (0026~0028)
 - [x] 화면 캡처 중 제한 유지 설정, 보고 있는 창 우선 (0029~0032)
 - [x] 실제 사이트·여러 창·전체 화면 영상 측정, 개발용 실험 설정을 끈 빌드로 재측정
-- [ ] 120·144Hz 모니터 측정
 - [x] 사이트별 저해상도 모드 (devicePixelRatio 0.5)
 - [x] 저해상도 모드 전력 측정 (시험 장면에서는 효과 없음)
 
